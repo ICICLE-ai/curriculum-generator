@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ConfigYamlPreview } from '../config/ConfigYamlPreview';
-import { draftYaml, missingFields, validateDraft } from '../../utils/assistant/draft';
+import { draftYaml, missingFields, underOutputs, validateDraft } from '../../utils/assistant/draft';
 import { DEFAULT_JOB_FIELDS } from '../../utils/jobPayload';
 import type { CurriculumAgent } from '../../utils/assistant/types';
 
@@ -97,7 +97,7 @@ export const ReviewCard: React.FC<{ agent: CurriculumAgent }> = ({ agent }) => {
       <Section title="The run">
         <dl className="review-grid">
           <Field label="Run name" value={d.jobName} />
-          <Field label="Results folder" value={d.outputPath} />
+          <Field label="Results folder" value={d.outputPath && underOutputs(d.outputPath)} />
           <Field label="Where it runs" value={`SDSC Expanse, one GPU (${DEFAULT_JOB_FIELDS.appId})`} />
           {/* Run 0461 (2026-11-28): Phase 1 took 43 min, Phase 2 6 h 14 min for 7 modules */}
           <Field label="How long it usually takes" value="About 45 minutes to analyse the images, then roughly 4 to 7 hours to write the lessons" />

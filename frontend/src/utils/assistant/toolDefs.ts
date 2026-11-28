@@ -27,7 +27,7 @@ const draftFields = {
   segmentationActive: { type: 'boolean' },
   segmentationPrompt: str('What to outline in each image'),
   xaiActive: { type: 'boolean', description: 'Show which parts of the image the model looked at' },
-  outputPath: str('Output folder name'),
+  outputPath: str('Short results folder name, e.g. "leaf_disease_course"; it is placed under outputs/'),
   topicName: str('Topic name'),
   topicDescription: str('Topic description'),
   jobName: str('Short run name: letters, numbers and dashes'),

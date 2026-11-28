@@ -55,8 +55,14 @@ function text(v: unknown, label: string, max: number, errs: string[]): string | 
 function relativePath(v: unknown, errs: string[]): string | undefined {
   const p = text(v, 'outputPath', TEXT_MAX.outputPath, errs);
   if (p !== undefined && (/^([a-zA-Z]:|[\\/])/.test(p) || p.split(/[\\/]/).includes('..'))) return void errs.push('outputPath must be a relative path without ..');
-  return p;
+  return p === undefined ? p : underOutputs(p);
 }
+
+/** Results go in outputs/<name>: the Phase 2 rerun check (fetchPhase2RerunStatus) only looks inside outputs/ (run 6338 wrote to ./leaf_disease_course_output). */
+export const underOutputs = (p: string): string => {
+  const rel = p.trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/+$/, '');
+  return rel.startsWith('outputs/') ? rel : `outputs/${rel}`;
+};
 
 // Validates the module fields present in `raw` (all required unless `partial`); returns the cleaned fields
 function moduleFields(raw: Record<string, unknown>, label: string, partial: boolean, errs: string[]) {
@@ -182,7 +188,7 @@ export function missingFields(d: Draft): MissingField[] {
   need(d.subject.trim(), 'subject', 'Propose a short subject name for the course and confirm it.');
   if (d.classificationActive) need(d.classificationTask.trim(), 'classificationTask', 'Propose what the image classification task should be and confirm it.');
   if (d.segmentationActive) need(d.segmentationPrompt.trim(), 'segmentationPrompt', 'Propose what the segmentation step should outline in the images and confirm it.');
-  need(d.outputPath.trim(), 'outputPath', 'Propose an output folder for the results and confirm it.');
+  need(d.outputPath.trim(), 'outputPath', 'Propose a short results folder name (it goes under outputs/) and confirm it.');
   return out;
 }
 
@@ -210,4 +216,6 @@ export const pipelineLevel = (d: Draft): string =>
   d.codingExperience ? `${d.targetLevel.trim()} (${CODING_PHRASE[d.codingExperience]})` : d.targetLevel.trim();
 
 /** The YAML the run uses; the review card's preview and the submit both go through this. */
-export const draftYaml = (d: Draft): string => generateCurriculumYaml({ ...d, targetLevel: pipelineLevel(d) });
+// underOutputs here too: drafts saved before the outputs/ rule
+export const draftYaml = (d: Draft): string =>
+  generateCurriculumYaml({ ...d, targetLevel: pipelineLevel(d), outputPath: d.outputPath && underOutputs(d.outputPath) });

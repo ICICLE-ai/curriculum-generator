@@ -55,8 +55,8 @@ def extract_attention(model, x_tensor, target_size=(518, 518)):
     if attn.ndim != 4:
         raise ValueError(f"Expected 4D attention tensor [B, heads, N, N], got shape: {attn.shape}")
 
-    # Extract [CLS] token attention to spatial image patches across all heads
-    cls_attn = attn[:, :, 0, 1:].mean(dim=1)  # Average across heads
+    # [CLS] attention to the image patches, averaged over heads; skip CLS and any register tokens
+    cls_attn = attn[:, :, 0, model.num_prefix_tokens:].mean(dim=1)
     grid_size = int(np.sqrt(cls_attn.shape[-1]))
     attn_map = cls_attn[0].reshape(grid_size, grid_size).detach().cpu().numpy()
 
@@ -80,7 +80,9 @@ def extract_gradcam(model, x_tensor, target_class_idx, target_size=(518,518)):
     def backward_hook(module, grad_input, grad_output):
         gradients.append(grad_output[0])
 
-    target_layer = model.blocks[-1]
+    # The head reads only CLS, and the last block's output patch tokens never reach it: their gradients are exactly 0
+    # and the map came out flat. norm1 feeds the last attention, where CLS reads the patches (pytorch-grad-cam's ViT choice)
+    target_layer = model.blocks[-1].norm1
     f_handle = target_layer.register_forward_hook(forward_hook)
     b_handle = target_layer.register_full_backward_hook(backward_hook)
 
@@ -100,8 +102,8 @@ def extract_gradcam(model, x_tensor, target_class_idx, target_size=(518,518)):
     grads = gradients[0].detach().cpu().numpy()[0] 
     acts = activations[0].detach().cpu().numpy()[0] 
 
-    patch_grads = grads[1:, :]
-    patch_acts = acts[1:, :]
+    patch_grads = grads[model.num_prefix_tokens:, :]
+    patch_acts = acts[model.num_prefix_tokens:, :]
 
     # Standard ViT Grad-CAM Math
     weights = np.mean(patch_grads, axis=0)
@@ -110,10 +112,6 @@ def extract_gradcam(model, x_tensor, target_class_idx, target_size=(518,518)):
 
     grid_size = int(np.sqrt(len(cam)))
     cam_2d = cam.reshape(grid_size, grid_size)
-
-    # Suppress top-left spatial patch spike artifact
-    if cam_2d[0, 0] > 3 * np.percentile(cam_2d, 95):
-        cam_2d[0, 0] = np.median(cam_2d)
 
     denom = cam_2d.max() - cam_2d.min()
     if denom > 1e-8:

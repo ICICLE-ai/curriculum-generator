@@ -444,9 +444,9 @@ def format_milestone_subsystems(problem_formulation: Any, style: str = "compact"
 PIPELINE_MODEL_FACTS = """--- VERIFIED FACTS: PHASE 1 PIPELINE MODELS (use these; do not contradict them) ---
 DINOv2 (Oquab et al., Meta AI, 2023):
 - Name: self-DIstillation with NO labels, v2. Self-supervised: a student ViT matches a teacher ViT (teacher = exponential moving average of the student) on different crops of the same image, plus an iBOT masked-patch loss. Pretrained on LVD-142M (142M curated images); no labels used.
-- This pipeline: timm `vit_base_patch14_dinov2.lvd142m` (ViT-B/14, ~86M params, embedding dim 768) with a new `nn.Linear(768, num_classes)` head, input 518x518.
-- 14x14 patches: 518/14 = 37 -> 37*37 = 1369 patch tokens + 1 CLS token, each 768-d. Token tensor shape [B, 1370, 768]; CLS embedding [B, 768].
-- Load: `timm.create_model("vit_base_patch14_dinov2.lvd142m", pretrained=True, num_classes=0)` or `torch.hub.load("facebookresearch/dinov2", "dinov2_vitb14")`. There is NO `torchvision.models.dinov2_*`.
+- This pipeline: timm `vit_base_patch14_reg4_dinov2.lvd142m` (ViT-B/14 with 4 register tokens, ~86M params, embedding dim 768) with a new `nn.Linear(768, num_classes)` head, input 518x518. Registers absorb the global information the plain model writes into a few background patches, so attention maps highlight the object instead of an image corner.
+- 14x14 patches: 518/14 = 37 -> 37*37 = 1369 patch tokens, after 1 CLS token and 4 register tokens, each 768-d. Token tensor shape [B, 1374, 768]; CLS embedding [B, 768]. Patch tokens are tokens[:, model.num_prefix_tokens:] (num_prefix_tokens = 5).
+- Load: `timm.create_model("vit_base_patch14_reg4_dinov2.lvd142m", pretrained=True, num_classes=0)` or `torch.hub.load("facebookresearch/dinov2", "dinov2_vitb14_reg")`. There is NO `torchvision.models.dinov2_*`.
 Segment Anything, SAM (Kirillov et al., Meta AI, 2023):
 - Promptable, class-agnostic, zero-shot segmentation. Trained on SA-1B (11M images, 1.1B masks).
 - Architecture: heavy ViT image encoder (run once per image, 1024x1024 input -> 256x64x64 embedding), prompt encoder (points, boxes, masks), lightweight mask decoder.

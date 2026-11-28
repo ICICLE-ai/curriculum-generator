@@ -44,6 +44,12 @@ import wandb
 # ---------------------------
 # Lazy Load Cache
 # ---------------------------
+# DINOv2 with 4 register tokens. The plain model parks global information in a few background patches (the
+# top-left ones on our leaf photos) and its attention/Grad-CAM maps showed only that corner (run 6338, 2026-11-28;
+# Darcet et al. 2023, "Vision Transformers Need Registers"). Prefix tokens: CLS + 4 registers = model.num_prefix_tokens
+DINO_MODEL = "vit_base_patch14_reg4_dinov2.lvd142m"
+LEGACY_DINO_MODEL = "vit_base_patch14_dinov2.lvd142m"  # checkpoints trained before the switch
+
 dino_cache = None
 class_names_cache = None
 
@@ -57,7 +63,8 @@ def get_dino_model(model_path, device):
         num_classes = len(class_names_cache)
 
         # Build the model
-        model = timm.create_model("vit_base_patch14_dinov2.lvd142m", pretrained=False)
+        arch = DINO_MODEL if "reg_token" in checkpoint["model_state"] else LEGACY_DINO_MODEL
+        model = timm.create_model(arch, pretrained=False)
         in_features = model.num_features
         model.head = nn.Linear(in_features, num_classes)
 
@@ -165,7 +172,7 @@ def train_fold_worker(args):
     val_loader = DataLoader(val_subset, batch_size=batch_size, shuffle=False, num_workers=loader_workers, pin_memory=True, persistent_workers=persistent)
     
     # Rebuild DINOv2 model
-    model = timm.create_model("vit_base_patch14_dinov2.lvd142m", pretrained=True)
+    model = timm.create_model(DINO_MODEL, pretrained=True)
 
     for param in model.parameters():
         param.requires_grad = False
@@ -518,7 +525,7 @@ def train_classifier(
     }
 
     # Build model container in main thread to load best checkpoints
-    model = timm.create_model("vit_base_patch14_dinov2.lvd142m", pretrained=True)
+    model = timm.create_model(DINO_MODEL, pretrained=True)
     in_features = model.num_features
     model.head = nn.Linear(in_features, num_classes)
 

@@ -207,7 +207,7 @@ def generate_provenance_record(
     seed: int = None,
     total_images: int = 0,
     classes: list = None,
-    model_backbone: str = "vit_base_patch14_dinov2"
+    model_backbone: str = "vit_base_patch14_reg4_dinov2"
 ) -> dict:
     """
     Constructs and exports a formal provenance record (provenance.json)

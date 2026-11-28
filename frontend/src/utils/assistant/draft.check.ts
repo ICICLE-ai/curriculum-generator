@@ -66,3 +66,10 @@ assert.equal(pipelineLevel(d), 'Grade 9 (no prior coding experience)');
 assert.match(draftYaml(d), /Grade 9 \(no prior coding experience\)/);
 assert.equal(pipelineLevel({ ...d, codingExperience: '' }), 'Grade 9');
 console.log('draft.check coding ok');
+
+// results always land under outputs/ (the Phase 2 rerun check only looks there)
+assert.equal(applyPatch(DEFAULT_DRAFT, { outputPath: 'leaf_disease_course_output' }).draft.outputPath, 'outputs/leaf_disease_course_output');
+assert.equal(applyPatch(DEFAULT_DRAFT, { outputPath: './outputs/run1/' }).draft.outputPath, 'outputs/run1');
+assert.ok(!applyPatch(DEFAULT_DRAFT, { outputPath: '../escape' }).ok);
+assert.match(draftYaml({ ...d, outputPath: 'old_style_folder' }), /directory: "outputs\/old_style_folder"/);
+console.log('draft.check outputs ok');
