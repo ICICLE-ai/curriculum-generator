@@ -1707,3 +1707,14 @@ label.btn.is-disabled { opacity: 0.5; pointer-events: none; }
 .plan-table td:last-child { text-align: right; }
 .plan-dropped th { text-decoration: line-through; color: var(--text-3); }
 .plan-invalid { color: var(--danger); }
+
+/* Assistant review card */
+.review-section { display: flex; flex-direction: column; gap: var(--space-2); padding-top: var(--space-3); border-top: 1px solid var(--border-soft); }
+.review-title { font-size: var(--text-sm); text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-3); margin: 0; }
+.review-grid { display: grid; grid-template-columns: minmax(9rem, max-content) 1fr; gap: var(--space-1) var(--space-4); margin: 0; }
+.review-grid dt { color: var(--text-3); }
+.review-grid dd { margin: 0; overflow-wrap: anywhere; }
+.review-weeks { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--space-3); }
+.review-weeks > li { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3); border: 1px solid var(--border-soft); border-radius: var(--radius-sm); background: var(--surface-2); }
+.review-outcomes { color: var(--text-2, inherit); }
+@media (max-width: 600px) { .review-grid { grid-template-columns: 1fr; } .review-grid dd { margin-bottom: var(--space-2); } }
