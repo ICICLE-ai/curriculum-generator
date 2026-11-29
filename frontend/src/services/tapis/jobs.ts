@@ -521,7 +521,12 @@ export async function fetchPhase2RerunStatus(token: string, job: TapisJob, statu
   }
   // Web app jobs write to /jobs/<uuid>, so outputs/ is a subfolder; app-default jobs write straight into .../outputs
   const outputsPrefix = (job.execSystemOutputDir || '').replace(/\/+$/, '').endsWith('/outputs') ? '' : 'outputs';
-  const runDirs = (await listJobDirectoryContents(token, job, outputsPrefix)).filter((it) => it.type === 'dir');
+  let runDirs = (await listJobDirectoryContents(token, job, outputsPrefix)).filter((it) => it.type === 'dir');
+  // Older configs set output.directory without outputs/ (e.g. leaf_disease_course_output/ in the job dir itself),
+  // as run_pipeline._resolve_phase1_source also accepts; a missing folder lists as []
+  if (outputsPrefix) {
+    runDirs = [...runDirs, ...(await listJobDirectoryContents(token, job, '')).filter((it) => it.type === 'dir' && !['outputs', 'tmp'].includes(it.name))];
+  }
   for (const dir of runDirs) {
     const names = new Set((await listJobDirectoryContents(token, job, dir.path)).map((it) => it.name));
     if (!PHASE1_MARKERS.every((m) => names.has(m))) continue;

@@ -33,6 +33,8 @@ export interface AgentDeps {
   tools: { definitions: unknown[]; run(name: string, args: any): Promise<unknown> };
   /** Current draft + missing fields; re-read before every call because tools change the draft mid-turn. */
   context(): string;
+  /** Replaces SYSTEM_PROMPT and the context heading: the screen helper drawer uses its own */
+  system?: { prompt: string; contextHeading: string };
 }
 
 export function toLlmMessages(history: ChatMessage[]): LlmMessage[] {
@@ -42,12 +44,13 @@ export function toLlmMessages(history: ChatMessage[]): LlmMessage[] {
 }
 
 export async function runAgentTurn(history: ChatMessage[], deps: AgentDeps): Promise<{ text: string; toolCalls: string[] }> {
-  const messages: LlmMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }, ...toLlmMessages(history)];
+  const system = deps.system ?? { prompt: SYSTEM_PROMPT, contextHeading: 'Current draft and missing fields' };
+  const messages: LlmMessage[] = [{ role: 'system', content: system.prompt }, ...toLlmMessages(history)];
   const toolCalls: string[] = [];
 
   for (;;) {
     const forceText = toolCalls.length >= MAX_TOOL_CALLS;
-    messages[0].content = `${SYSTEM_PROMPT}\n\nCurrent draft and missing fields:\n${deps.context()}`;
+    messages[0].content = `${system.prompt}\n\n${system.contextHeading}:\n${deps.context()}`;
     const res = await deps.llm({
       ...NO_THINKING,
       model: MODEL,

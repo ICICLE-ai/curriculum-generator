@@ -18,7 +18,7 @@ import {
 import type { RevisionPlan } from '../utils/assistant/revision';
 import { runAgentTurn } from '../utils/assistant/agent';
 import { validateDatasetPlan } from '../utils/assistant/datasetPlan';
-import { DEFAULT_DRAFT, draftContext, draftYaml, setDataset, validateDraft } from '../utils/assistant/draft';
+import { DEFAULT_DRAFT, draftContext, draftYaml, runName, setDataset, validateDraft } from '../utils/assistant/draft';
 import { executeTool, jobFailures, TOOL_DEFINITIONS, type ToolContext } from '../utils/assistant/tools';
 import { readChatStream } from '../utils/assistant/stream';
 import type { AssistantState, Card, ChatMessage, CurriculumAgent, DatasetPlan, Draft, HfDatasetInfo, TrackedRun } from '../utils/assistant/types';
@@ -226,7 +226,7 @@ export function useCurriculumAgent(): CurriculumAgent {
       const draft = ref.current.draft;
       const errors = validateDraft(draft);
       if (errors.length) throw new Error(errors.join('; '));
-      const { jobName } = draft;
+      const jobName = runName(draft);
       if (ref.current.runs.some((r) => r.name === jobName && !isTerminal(r.lastStatus))) throw new Error(`A run named ${jobName} is already in progress.`);
       const recent = (await fetchUserJobs(token, 20)).find((j) => j.name === jobName && Date.now() - Date.parse(j.created || '') < DUPLICATE_WINDOW_MS);
       if (recent) throw new Error(`A run named ${jobName} was just submitted. Change the run name to submit again.`);

@@ -3,6 +3,7 @@ import { SlidersHorizontal, Server, Activity, ArrowRight } from 'lucide-react';
 import { PageHeader, StatusBadge } from '../components/ui';
 import { fetchUserJobs, type TapisJob } from '../services/tapis';
 import { getStoredToken } from '../utils/storage';
+import { useScreenReport } from '../utils/assistant/screen';
 
 interface WelcomePageProps {
   onNavigate: (tab: 'config' | 'submit' | 'monitor', presetKey?: string) => void;
@@ -30,6 +31,8 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({ onNavigate, onOpenJob 
       active = false;
     };
   }, [token]);
+
+  useScreenReport('Overview');
 
   return (
     <div className="page-container">

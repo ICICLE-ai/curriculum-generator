@@ -1,24 +1,44 @@
 import React, { useState, useEffect } from 'react';
-import { GraduationCap } from 'lucide-react';
+import { Activity, FolderOpen, GraduationCap, LayoutDashboard, MessageSquare, Send, SlidersHorizontal } from 'lucide-react';
 import { LoginPage } from './pages/LoginPage';
 import { WelcomePage } from './pages/WelcomePage';
 import { ConfigPage } from './pages/ConfigPage';
 import { SubmitJobPage } from './pages/SubmitJobPage';
 import { MonitorPage } from './pages/MonitorPage';
 import { AssistantPage } from './pages/AssistantPage';
+import { FilesPage } from './pages/FilesPage';
 import { useCurriculumAgent } from './hooks/useCurriculumAgent';
+import { useScreenAssistant } from './hooks/useScreenAssistant';
 import { TERMINAL } from './components/assistant/session';
+import { AssistantDrawer } from './components/assistant/AssistantDrawer';
 import { UserTokenDropdown } from './components/UserTokenDropdown';
 import { getStoredToken } from './utils/storage';
 import { parseJwt } from './utils/jwt';
 
+type Tab = 'welcome' | 'config' | 'submit' | 'monitor' | 'assistant' | 'files';
+
+const NAV: Array<{ tab: Tab; label: string; Icon: typeof Activity }> = [
+  { tab: 'welcome', label: 'Overview', Icon: LayoutDashboard },
+  { tab: 'assistant', label: 'Assistant', Icon: MessageSquare },
+  { tab: 'config', label: 'Curriculum Config', Icon: SlidersHorizontal },
+  { tab: 'submit', label: 'Submit Job', Icon: Send },
+  { tab: 'monitor', label: 'Live Monitor', Icon: Activity },
+  { tab: 'files', label: 'Files', Icon: FolderOpen },
+];
+
 const App: React.FC = () => {
   const [activeToken, setActiveToken] = useState<string | null>(getStoredToken());
-  const [activeTab, setActiveTab] = useState<'welcome' | 'config' | 'submit' | 'monitor' | 'assistant'>('welcome');
+  const [activeTab, setActiveTab] = useState<Tab>('welcome');
   const [selectedPresetKey, setSelectedPresetKey] = useState<string | undefined>(undefined);
   const [submittedJobId, setSubmittedJobId] = useState<string | null>(null);
+  const [filesJobUuid, setFilesJobUuid] = useState<string | null>(null);
+  const openFiles = (jobUuid: string) => {
+    setFilesJobUuid(jobUuid);
+    setActiveTab('files');
+  };
   // Lives here, not in AssistantPage, so model turns and job polling keep running while another tab is open
   const agent = useCurriculumAgent();
+  const screenHelper = useScreenAssistant(); // the drawer's own, more limited assistant
   const runningTasks = agent.state.runs.filter((r) => !TERMINAL.includes(r.lastStatus ?? '')).length;
 
   useEffect(() => {
@@ -46,68 +66,39 @@ const App: React.FC = () => {
   }
 
   return (
-    <div className="app-layout">
-      <header className="top-navbar">
-        <div className="brand-section">
-          <button
-            type="button"
-            className="brand-btn"
-            onClick={() => setActiveTab('welcome')}
-          >
-            <span className="brand-mark" aria-hidden="true">
-              <GraduationCap size={16} />
-            </span>
-            <span>Smart Curriculum Designer</span>
-          </button>
-        </div>
+    <div className="app-layout app-layout-sidebar">
+      <aside className="app-sidebar">
+        <button type="button" className="brand-btn" onClick={() => setActiveTab('welcome')}>
+          <span className="brand-mark" aria-hidden="true">
+            <GraduationCap size={16} />
+          </span>
+          <span>Smart Curriculum Designer</span>
+        </button>
 
-        <nav className="nav-links" aria-label="Primary Navigation">
-          <button
-            type="button"
-            className={`nav-tab ${activeTab === 'welcome' ? 'active' : ''}`}
-            onClick={() => setActiveTab('welcome')}
-          >
-            Overview
-          </button>
-          <button
-            type="button"
-            className={`nav-tab ${activeTab === 'assistant' ? 'active' : ''}`}
-            onClick={() => setActiveTab('assistant')}
-          >
-            Assistant
-            {runningTasks > 0 && (
-              <span className="nav-badge" aria-label={`${runningTasks} background task${runningTasks > 1 ? 's' : ''} running`}>
-                {runningTasks}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            className={`nav-tab ${activeTab === 'config' ? 'active' : ''}`}
-            onClick={() => setActiveTab('config')}
-          >
-            Curriculum Config
-          </button>
-          <button
-            type="button"
-            className={`nav-tab ${activeTab === 'submit' ? 'active' : ''}`}
-            onClick={() => setActiveTab('submit')}
-          >
-            Submit Job
-          </button>
-          <button
-            type="button"
-            className={`nav-tab ${activeTab === 'monitor' ? 'active' : ''}`}
-            onClick={() => setActiveTab('monitor')}
-          >
-            Live Monitor
-          </button>
+        <nav className="side-nav" aria-label="Primary Navigation">
+          {NAV.map(({ tab, label, Icon }) => (
+            <button
+              key={tab}
+              type="button"
+              className={`side-nav-item ${activeTab === tab ? 'active' : ''}`}
+              aria-current={activeTab === tab ? 'page' : undefined}
+              onClick={() => setActiveTab(tab)}
+            >
+              <Icon size={16} aria-hidden="true" />
+              <span>{label}</span>
+              {tab === 'assistant' && runningTasks > 0 && (
+                <span className="nav-badge" aria-label={`${runningTasks} background task${runningTasks > 1 ? 's' : ''} running`}>
+                  {runningTasks}
+                </span>
+              )}
+            </button>
+          ))}
         </nav>
 
-        <div className="top-navbar-right">
+        <div className="app-sidebar-foot">
           <UserTokenDropdown onLogout={() => setActiveToken(null)} />
         </div>
-      </header>
+      </aside>
 
       <main className="main-content">
         {activeTab === 'welcome' && (
@@ -138,11 +129,19 @@ const App: React.FC = () => {
             }}
           />
         )}
-        {activeTab === 'assistant' && <AssistantPage agent={agent} />}
+        {activeTab === 'assistant' && <AssistantPage agent={agent} onOpenFiles={openFiles} />}
         {activeTab === 'monitor' && (
-          <MonitorPage initialJobId={submittedJobId || undefined} />
+          <MonitorPage initialJobId={submittedJobId || undefined} onOpenFiles={openFiles} />
         )}
+        {activeTab === 'files' && <FilesPage initialJobUuid={filesJobUuid || undefined} />}
       </main>
+      {activeTab !== 'assistant' && (
+        <AssistantDrawer
+          helper={screenHelper}
+          pageLabel={NAV.find((n) => n.tab === activeTab)?.label ?? 'this page'}
+          onOpenFull={() => setActiveTab('assistant')}
+        />
+      )}
     </div>
   );
 };

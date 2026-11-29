@@ -17,6 +17,9 @@ import {
   type CurriculumResource,
 } from '../presets';
 import { DEFAULT_LLM_MODELS, generateCurriculumYaml } from '../utils/yamlGenerator';
+import { fieldsTool, useScreenReport } from '../utils/assistant/screen';
+import { DEFAULT_DRAFT, editWeek, setWeekPlan } from '../utils/assistant/draft';
+import { TOOL_DEFINITIONS } from '../utils/assistant/toolDefs';
 import {
   CourseDataSection,
   PipelineToolsSection,
@@ -331,6 +334,53 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
     const clean = datasetPath.replace(/\/+$/, '');
     return clean ? clean.split('/').pop() || clean : '';
   }, [datasetPath]);
+
+  // What the page helper may change here: form fields only (saving or submitting stays with the educator's buttons)
+  const configFields = fieldsTool('set_config_fields', 'Change fields of the course configuration form on this page. Only the fields you pass change.', {
+    domain: { type: 'string', maxLength: 200, description: 'Topic area of the images', set: setDomain },
+    contextStatement: { type: 'string', maxLength: 2000, description: 'What the course is about', set: setContextStatement },
+    subject: { type: 'string', maxLength: 200, set: setSubject },
+    targetLevel: { type: 'string', maxLength: 100, description: 'Student level, e.g. "Grade 10"', set: setTargetLevel },
+    datasetPath: { type: 'string', maxLength: 500, description: 'Cluster path of the image dataset', set: setDatasetPath },
+    topicName: { type: 'string', maxLength: 200, set: setTopicName },
+    topicDescription: { type: 'string', maxLength: 1000, set: setTopicDescription },
+    classificationActive: { type: 'boolean', set: setClassificationActive },
+    classificationTask: { type: 'string', maxLength: 500, description: 'What the classifier tells apart', set: setClassificationTask },
+    segmentationActive: { type: 'boolean', set: setSegmentationActive },
+    segmentationPrompt: { type: 'string', maxLength: 500, description: 'What to outline in each image', set: setSegmentationPrompt },
+    xaiActive: { type: 'boolean', description: 'Attention and Grad-CAM heatmaps', set: setXaiActive },
+    pedagogyEval: { type: 'boolean', description: 'Score the generated lessons after the run', set: setPedagogyEval },
+    batchSize: { type: 'integer', minimum: 1, maximum: 256, set: setBatchSize },
+    seed: { type: 'integer', minimum: 0, maximum: 2147483647, set: setSeed },
+  });
+  const weekTools = TOOL_DEFINITIONS.filter((d) => ['set_week_plan', 'edit_week'].includes(d.function.name));
+  const sectionTool = {
+    type: 'function',
+    function: {
+      name: 'open_config_section',
+      description: 'Switch the page to one of its sections so the educator sees what you are talking about.',
+      parameters: { type: 'object', properties: { section: { type: 'string', enum: ['project', 'curriculum', 'modules', 'execution'] } }, required: ['section'] },
+    },
+  };
+  useScreenReport('Curriculum Config', { openSection: activeSection, generatedYaml: yamlOutput }, {
+    definitions: [configFields.definition, ...weekTools, sectionTool],
+    run: (name, args) => {
+      if (name === 'set_config_fields') return configFields.run(args);
+      if (name === 'open_config_section') {
+        const section = args.section as SectionTab;
+        if (!['project', 'curriculum', 'modules', 'execution'].includes(section)) return { ok: false, errors: ['unknown section'] };
+        setActiveSection(section);
+        return { ok: true };
+      }
+      // Same validation as the Assistant's week plan, applied to this page's modules
+      const r = name === 'set_week_plan' ? setWeekPlan({ ...DEFAULT_DRAFT, modules }, args.modules) : editWeek({ ...DEFAULT_DRAFT, modules }, Number(args.week), args.patch);
+      if (r.ok) {
+        setModules(r.draft.modules);
+        setActiveSection('modules');
+      }
+      return { ok: r.ok, errors: r.errors };
+    },
+  });
 
   return (
     <div className="page-container">

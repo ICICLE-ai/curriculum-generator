@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { RefreshCw, Terminal } from 'lucide-react';
+import { FolderOpen, RefreshCw, Terminal } from 'lucide-react';
 import { getStoredToken } from '../utils/storage';
 import {
   fetchUserJobs,
@@ -16,6 +16,7 @@ import {
 import { LogsModal } from '../components/LogsModal';
 import { PageHeader } from '../components/ui';
 import { deriveStages, stagePercent } from '../utils/stages';
+import { useScreenReport } from '../utils/assistant/screen';
 import {
   JobSelectionToolbar,
   JobTelemetryHeader,
@@ -36,9 +37,10 @@ const DEFAULT_STAGES: PipelineStage[] = [
 
 interface MonitorPageProps {
   initialJobId?: string;
+  onOpenFiles?: (jobUuid: string) => void;
 }
 
-export const MonitorPage: React.FC<MonitorPageProps> = ({ initialJobId }) => {
+export const MonitorPage: React.FC<MonitorPageProps> = ({ initialJobId, onOpenFiles }) => {
   const token = getStoredToken();
 
   // Jobs state
@@ -223,6 +225,16 @@ export const MonitorPage: React.FC<MonitorPageProps> = ({ initialJobId }) => {
 
   const canRerun = !!activeJobDetails && !isActive;
 
+  useScreenReport('Live Monitor', {
+    job: activeJobDetails && {
+      name: activeJobDetails.name, uuid: activeJobDetails.uuid, status: activeJobDetails.status,
+      created: activeJobDetails.created, ended: activeJobDetails.ended, lastMessage: activeJobDetails.lastMessage,
+    },
+    stages: progressData?.stages?.map((s) => ({ name: s.name, phase: s.phase, status: s.status })),
+    currentMessage: progressData?.current_message,
+    logTail: isLogsOpen ? logsContent.slice(-3000) : undefined, // only what the educator has opened
+  });
+
   return (
     <div className="page-container">
       <PageHeader
@@ -238,6 +250,12 @@ export const MonitorPage: React.FC<MonitorPageProps> = ({ initialJobId }) => {
               <Terminal size={14} aria-hidden="true" />
               <span>Log</span>
             </button>
+            {onOpenFiles && (
+              <button type="button" className="btn btn-secondary" onClick={() => onOpenFiles(selectedJobId)} disabled={!selectedJobId}>
+                <FolderOpen size={14} aria-hidden="true" />
+                <span>Open in Files</span>
+              </button>
+            )}
             {/* The page's primary action only when a run failed; otherwise it stays secondary */}
             <button
               type="button"

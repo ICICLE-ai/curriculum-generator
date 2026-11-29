@@ -16,7 +16,7 @@ const DEFAULT_STAGES: PipelineStage[] = [
   STAGE('packaging', 'Artifact Packaging', 'Phase 2'),
 ];
 
-export const JobCard: React.FC<{ agent: CurriculumAgent; jobUuid: string }> = ({ agent, jobUuid }) => {
+export const JobCard: React.FC<{ agent: CurriculumAgent; jobUuid: string; onOpenFiles?: (jobUuid: string) => void }> = ({ agent, jobUuid, onOpenFiles }) => {
   const run = agent.state.runs.find((r) => r.jobUuid === jobUuid);
   const { job, status, progress } = useJob(jobUuid, 30000, run?.lastStatus);
   const stages = deriveStages(progress?.stages, DEFAULT_STAGES, status);
@@ -26,6 +26,9 @@ export const JobCard: React.FC<{ agent: CurriculumAgent; jobUuid: string }> = ({
       <strong>{job?.name || run?.name || 'Your run'}</strong>
       <StatusBadge status={status} />
     </div>
+  );
+  const filesLink = onOpenFiles && (
+    <button type="button" className="btn btn-sm btn-secondary" onClick={() => onOpenFiles(jobUuid)}>Open in Files</button>
   );
   // A dataset job only downloads and cleans images: the course pipeline's stages don't apply to it
   if (run?.kind === 'dataset') {
@@ -39,6 +42,7 @@ export const JobCard: React.FC<{ agent: CurriculumAgent; jobUuid: string }> = ({
               ? 'The images are ready.'
               : `Preparing the images ${status.toLowerCase()}.`}
         </p>
+        {filesLink}
       </div>
     );
   }
@@ -52,6 +56,7 @@ export const JobCard: React.FC<{ agent: CurriculumAgent; jobUuid: string }> = ({
         statusDescription={progress?.current_message || (active ? 'Working...' : status === 'FINISHED' ? 'All stages finished.' : `Run ${status.toLowerCase()}.`)}
         isActive={active}
       />
+      {filesLink}
     </div>
   );
 };

@@ -1,6 +1,6 @@
 // Self-check for the assistant draft helpers: node --experimental-strip-types src/utils/assistant/draft.check.ts
 import assert from 'node:assert/strict';
-import { DEFAULT_DRAFT, WEEKS_MAX, WEEKS_MIN, applyPatch, draftYaml, pipelineLevel, editWeek, missingFields, setDataset, setWeekPlan, validateDraft } from './draft.ts';
+import { DEFAULT_DRAFT, WEEKS_MAX, WEEKS_MIN, applyPatch, draftYaml, pipelineLevel, editWeek, missingFields, runName, setDataset, setWeekPlan, validateDraft } from './draft.ts';
 
 const fields = (d: Parameters<typeof missingFields>[0]) => missingFields(d).map((m) => m.field);
 
@@ -72,4 +72,10 @@ assert.equal(applyPatch(DEFAULT_DRAFT, { outputPath: 'leaf_disease_course_output
 assert.equal(applyPatch(DEFAULT_DRAFT, { outputPath: './outputs/run1/' }).draft.outputPath, 'outputs/run1');
 assert.ok(!applyPatch(DEFAULT_DRAFT, { outputPath: '../escape' }).ok);
 assert.match(draftYaml({ ...d, outputPath: 'old_style_folder' }), /directory: "outputs\/old_style_folder"/);
+// run names come from the course when the assistant set none, and are cleaned when it did
+const nov29 = new Date(2026, 10, 29);
+assert.equal(runName({ ...DEFAULT_DRAFT, subject: 'Plant Diseases!', targetLevel: 'Grade 10' }, nov29), 'plant-diseases-grade-10-1129');
+assert.equal(runName(DEFAULT_DRAFT, nov29), 'course-1129');
+assert.equal(runName({ ...DEFAULT_DRAFT, jobName: '  My Leaf Run ' }, nov29), 'my-leaf-run');
+assert.ok(runName({ ...DEFAULT_DRAFT, jobName: 'x'.repeat(100) }).length <= 48);
 console.log('draft.check outputs ok');

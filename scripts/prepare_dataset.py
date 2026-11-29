@@ -24,6 +24,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -83,10 +84,20 @@ def validate_plan(p):
         raise PlanError("class_map must keep at least 2 distinct classes")
 
 
-def download(plan):
+def download(plan, waits=(60, 120, 300, 300, 600)):
     from huggingface_hub import snapshot_download
-    return Path(snapshot_download(plan["repo"], repo_type="dataset", revision=plan["revision"],
-                                  allow_patterns=plan["data_files"] + ["README.md"]))
+    from huggingface_hub.errors import HfHubHTTPError
+    for wait in (*waits, None):
+        try:
+            # Few workers: anonymous downloads of image-per-file repos get rate limited (429) per IP.
+            # HF_TOKEN in the environment, if set, is picked up by huggingface_hub and raises the limit.
+            return Path(snapshot_download(plan["repo"], repo_type="dataset", revision=plan["revision"],
+                                          allow_patterns=plan["data_files"] + ["README.md"], max_workers=2))
+        except HfHubHTTPError as e:
+            if wait is None or getattr(e.response, "status_code", None) != 429:
+                raise
+            print(f"[DATASET] Hugging Face rate limit hit, retrying in {wait}s (finished files are kept)", flush=True)
+            time.sleep(wait)
 
 
 def class_names(pf, column):

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Folder, FileText, ArrowUp, RefreshCw } from 'lucide-react';
+import { ArrowUp, RefreshCw } from 'lucide-react';
 import {
   fetchAccessibleSystems,
   listSystemFiles,
@@ -11,6 +11,7 @@ import {
   type TapisTransferResponse,
 } from '../../../services/tapis';
 import { formatBytes, sanitizeTapisName } from '../../../utils/format';
+import { FileList } from '../../files/FileList';
 
 interface DatasetSystemBrowserTabProps {
   token: string | null;
@@ -314,61 +315,28 @@ export const DatasetSystemBrowserTab: React.FC<DatasetSystemBrowserTabProps> = (
         </div>
       )}
 
-      {isLoadingFiles ? (
-        <p className="muted">Listing files on {selectedSystemId}...</p>
-      ) : filesError ? (
-        <div role="alert" className="alert alert-error">{filesError}</div>
-      ) : items.length === 0 ? (
-        <div className="empty-state">Empty directory.</div>
-      ) : (
-        <div className="table-wrap table-scroll">
-          <table className="data-table">
-            <tbody>
-              {items.map((item) => {
-                const isDir = item.type === 'dir';
-                const isChosen =
-                  selectedSource?.systemId === selectedSystemId &&
-                  selectedSource?.path === item.path.replace(/^\/+/, '');
-                return (
-                  <tr key={item.name}>
-                    <td>
-                      {isDir ? (
-                        <button
-                          type="button"
-                          className="dir-link"
-                          onClick={() => handleOpenFolder(item.name)}
-                        >
-                          <Folder size={14} aria-hidden="true" />
-                          <span>{item.name}/</span>
-                        </button>
-                      ) : (
-                        <span className="row mono muted">
-                          <FileText size={14} aria-hidden="true" />
-                          <span>{item.name}</span>
-                        </span>
-                      )}
-                    </td>
-                    <td className="mono muted col-right" style={{ width: '90px' }}>
-                      {isDir ? 'dir' : formatBytes(item.size)}
-                    </td>
-                    <td className="col-right" style={{ width: '100px' }}>
-                      {isDir && (
-                        <button
-                          type="button"
-                          className={`btn btn-sm ${isChosen ? 'btn-primary' : 'btn-secondary'}`}
-                          onClick={() => handlePickSource(item.path, item.name)}
-                        >
-                          {isChosen ? 'Selected' : 'Select'}
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
+      <FileList
+        items={items}
+        isLoading={isLoadingFiles}
+        error={filesError}
+        loadingText={`Listing files on ${selectedSystemId}...`}
+        onOpenFolder={handleOpenFolder}
+        renderActions={(item) => {
+          if (item.type !== 'dir') return null;
+          const isChosen =
+            selectedSource?.systemId === selectedSystemId &&
+            selectedSource?.path === item.path.replace(/^\/+/, '');
+          return (
+            <button
+              type="button"
+              className={`btn btn-sm ${isChosen ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => handlePickSource(item.path, item.name)}
+            >
+              {isChosen ? 'Selected' : 'Select'}
+            </button>
+          );
+        }}
+      />
 
       {selectedSource && (
         <div className="inset-panel stack-sm">

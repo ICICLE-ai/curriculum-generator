@@ -29,9 +29,23 @@ export const DEFAULT_DRAFT: Draft = {
   targetLevel: '',
   modules: [],
   resources: [],
-  jobName: `curriculum-run-${Date.now().toString().slice(-4)}`,
+  jobName: '', // empty until the assistant names the run; runName() names it from the course otherwise
   codingExperience: '',
 };
+
+const dashSlug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+
+/** The Tapis job name: the run name the assistant set, else the course's topic, level and date (e.g.
+ * plant-diseases-grade-10-1129), so the jobs list doesn't read curriculum-run-4821. Capped at 48 characters so
+ * follow-up suffixes (-rev, -p2) stay inside Tapis's 64. */
+export function runName(d: Draft, now = new Date()): string {
+  const set = dashSlug(d.jobName || '');
+  if (set) return set.slice(0, 48).replace(/-+$/, '');
+  const topic = dashSlug(d.topicName || d.subject || d.domain || '').slice(0, 30).replace(/-+$/, '') || 'course';
+  const level = dashSlug(d.targetLevel || '').slice(0, 10).replace(/-+$/, '');
+  const date = `${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+  return [topic, level, date].filter(Boolean).join('-');
+}
 
 const DIFFICULTIES = ['Beginner', 'Intermediate', 'Advanced'];
 const TEXT_MAX = { domain: 200, contextStatement: 2000, subject: 200, targetLevel: 100, classificationTask: 500, segmentationPrompt: 500, outputPath: 300, topicName: 200, topicDescription: 1000, jobName: 100 } as const;

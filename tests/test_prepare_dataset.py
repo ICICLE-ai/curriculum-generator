@@ -133,3 +133,26 @@ def test_imagefolder_zip_and_directory(tmp_path, monkeypatch):
     manifest = json.loads((final / "dataset_manifest.json").read_text())
     assert manifest["counts"] == {"bird": 21, "cat": 21, "dog": 21}
     assert not (tmp_path / "leaves.partial").exists()
+
+
+def test_download_retries_rate_limit(monkeypatch):
+    import huggingface_hub
+    from huggingface_hub.errors import HfHubHTTPError
+
+    import httpx
+    resp = httpx.Response(429, request=httpx.Request("GET", "https://huggingface.co"))
+    calls = []
+
+    def fake(*a, **k):
+        calls.append(1)
+        if len(calls) < 3:
+            raise HfHubHTTPError("429", response=resp)
+        return "/cache/x"
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake)
+    monkeypatch.setattr(pd_.time, "sleep", lambda s: None)
+    plan = {"repo": "a/b", "revision": "r", "data_files": ["*.jpg"]}
+    assert str(pd_.download(plan, waits=(1, 1, 1))).replace("\\", "/") == "/cache/x"
+    assert len(calls) == 3
+    calls.clear()
+    with pytest.raises(HfHubHTTPError):
+        pd_.download(plan, waits=(1,))

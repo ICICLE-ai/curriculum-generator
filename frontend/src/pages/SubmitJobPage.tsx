@@ -16,6 +16,7 @@ import {
   type TapisJobSubmitResponse,
 } from '../services/tapis';
 import { PageHeader } from '../components/ui';
+import { fieldsTool, useScreenReport } from '../utils/assistant/screen';
 import {
   JobIdentitySection,
   JobClusterConfigSection,
@@ -171,6 +172,24 @@ export const SubmitJobPage: React.FC<SubmitJobPageProps> = ({ onJobSubmitted }) 
       setIsSubmitting(false);
     }
   };
+
+  // The page helper may adjust these settings; only the educator's Submit button launches the run
+  const jobFields = fieldsTool('set_job_settings', 'Change job settings on this page. It does not submit anything.', {
+    jobName: { type: 'string', maxLength: 100, set: setJobName },
+    configFilePath: { type: 'string', maxLength: 500, description: 'Absolute path of the YAML config on the cluster', set: setConfigFilePath },
+    runMode: { type: 'string', enum: ['full', 'cpu_phase2'], description: 'full = Phase 1 on a GPU then Phase 2; cpu_phase2 = Phase 2 only from an archive', set: (v) => handleRunModeChange(v as 'full' | 'cpu_phase2') },
+    logicalQueue: { type: 'string', enum: ['tapisGPUshared', 'tapisShared'], set: setLogicalQueue },
+    gpuCount: { type: 'integer', minimum: 0, maximum: 4, set: setGpuCount },
+    nodeCount: { type: 'integer', minimum: 1, maximum: 4, set: setNodeCount },
+    coresPerNode: { type: 'integer', minimum: 1, maximum: 128, set: setCoresPerNode },
+    memoryMB: { type: 'integer', minimum: 1000, maximum: 256000, set: setMemoryMB },
+    maxMinutes: { type: 'integer', minimum: 10, maximum: 2880, set: setMaxMinutes },
+  });
+  useScreenReport(
+    'Submit Job',
+    { jobName, appId, appVersion, runMode, queue: logicalQueue, configFilePath, gpuCount, nodeCount, coresPerNode, memoryMB, maxMinutes },
+    { definitions: [jobFields.definition], run: (_name, args) => jobFields.run(args) }
+  );
 
   return (
     <div className="page-container">

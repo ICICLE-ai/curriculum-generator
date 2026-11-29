@@ -12,7 +12,7 @@ const METRICS: Array<[string, string]> = [
 const fmt = (v: number | undefined) => (v === undefined ? 'n/a' : String(Math.round(v * 100) / 100));
 const targetWord = (t: string) => (t === 'starter' ? 'practice code' : t === 'overview' ? 'overview' : 'slides');
 
-export const RevisionResultCard: React.FC<{ jobUuid: string }> = ({ jobUuid }) => {
+export const RevisionResultCard: React.FC<{ jobUuid: string; onOpenFiles?: (jobUuid: string) => void }> = ({ jobUuid, onOpenFiles }) => {
   const { token, job } = useJob(jobUuid);
   const [weeks, setWeeks] = useState<WeekRevision[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -74,6 +74,7 @@ export const RevisionResultCard: React.FC<{ jobUuid: string }> = ({ jobUuid }) =
           </section>
         );
       })}
+      {onOpenFiles && <button type="button" className="btn btn-sm btn-secondary" onClick={() => onOpenFiles(jobUuid)}>See all files</button>}
     </div>
   );
 };

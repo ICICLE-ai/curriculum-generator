@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ConfigYamlPreview } from '../config/ConfigYamlPreview';
-import { draftYaml, missingFields, underOutputs, validateDraft } from '../../utils/assistant/draft';
+import { draftYaml, missingFields, runName, underOutputs, validateDraft } from '../../utils/assistant/draft';
 import { DEFAULT_JOB_FIELDS } from '../../utils/jobPayload';
 import type { CurriculumAgent } from '../../utils/assistant/types';
 
@@ -96,7 +96,7 @@ export const ReviewCard: React.FC<{ agent: CurriculumAgent }> = ({ agent }) => {
 
       <Section title="The run">
         <dl className="review-grid">
-          <Field label="Run name" value={d.jobName} />
+          <Field label="Run name" value={runName(d)} />
           <Field label="Results folder" value={d.outputPath && underOutputs(d.outputPath)} />
           <Field label="Where it runs" value={`SDSC Expanse, one GPU (${DEFAULT_JOB_FIELDS.appId})`} />
           {/* Run 0461 (2026-11-28): Phase 1 took 43 min, Phase 2 6 h 14 min for 7 modules */}
@@ -120,7 +120,7 @@ export const ReviewCard: React.FC<{ agent: CurriculumAgent }> = ({ agent }) => {
       <details>
         <summary>Show the technical settings</summary>
         <pre className="assistant-yaml">{yaml}</pre>
-        <ConfigYamlPreview yamlContent={yaml} defaultConfigName={d.jobName || 'curriculum_config'} />
+        <ConfigYamlPreview yamlContent={yaml} defaultConfigName={runName(d)} />
       </details>
 
       <div className="col-end">
