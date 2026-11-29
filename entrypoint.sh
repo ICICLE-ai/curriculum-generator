@@ -94,6 +94,21 @@ if [ -n "${RERUN_FROM_DIR// /}" ]; then
 fi
 
 # ==============================================================================
+# Phase 3 revision (the web app's educator-guided revision): CPU queue, no Phase 1. REVISE_FROM_DIR is the parent
+# job's directory (copied, never written to); REVISION_PLAN is the plan JSON, no secrets
+# ==============================================================================
+if [ -n "${REVISE_FROM_DIR// /}" ]; then
+    echo "=================================================="
+    echo "PHASE 3 REVISION of ${REVISE_FROM_DIR}"
+    echo "=================================================="
+    python /app/run_pipeline.py "${CONFIG_FILE}" --phase 3 --from-run "${REVISE_FROM_DIR}" --revision-plan "${REVISION_PLAN}"
+    echo "=================================================="
+    echo "Phase 3 Revision Completed Successfully!"
+    echo "=================================================="
+    exit 0
+fi
+
+# ==============================================================================
 # Content Bank mode (CONTENT_BANK_DIR env):
 # Skips Phase 1 and synthesizes a new curriculum from an archived Phase 1 run.
 # ==============================================================================

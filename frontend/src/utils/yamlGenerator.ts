@@ -60,7 +60,7 @@ export function generateCurriculumYaml(data: ConfigFormData): string {
     maxSamples,
     seed,
     llmModels,
-    pedagogyEval = false,
+    pedagogyEval = true,
     subject,
     targetLevel,
     modules,

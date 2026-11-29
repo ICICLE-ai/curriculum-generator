@@ -7,7 +7,7 @@ import traceback
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence
 
-from digitalagedu.core.eval import bloom, judge, scaffold, sim_learner
+from digitalagedu.core.eval import bloom, findings, judge, scaffold, sim_learner
 from digitalagedu.core.eval.load import list_finished_weeks, load_week, render_slides
 from digitalagedu.core.llm.telemetry import build_telemetry_prompt_summary, load_phase1_telemetry
 from digitalagedu.core.writer import write_file
@@ -109,6 +109,21 @@ def evaluate_week(module_dir: str, out_dir: str, client, model: str, run_facts: 
     return rec
 
 
+def _write_findings(out_dir: str, scored: List[Dict[str, Any]], root_config: Any, client, student_level: str, log) -> None:
+    """Findings use the planner model, not the judge, so they don't just echo the judge's view. Never raises."""
+    try:
+        model = root_config.execution.llm_models.planner
+        found = []
+        for rec in scored:
+            try:
+                found += findings.findings_for_week(client, model, rec, student_level)
+            except Exception as err:  # one week's failure keeps the others' findings
+                log(f"{rec.get('module_id')}: findings failed: {err!r}")
+        findings.write_findings(out_dir, found)
+    except Exception as err:
+        log(f"findings failed: {err!r}")
+
+
 def evaluate_run(exercises_dir: str, telemetry_dir: Optional[str], root_config: Any, client, model: str,
                  budget_minutes: Optional[float] = None, repeat: int = 1) -> str:
     """Scores every finished week; returns the evaluation dir. Writes only under <exercises_dir>/evaluation/."""
@@ -121,7 +136,7 @@ def evaluate_run(exercises_dir: str, telemetry_dir: Optional[str], root_config: 
     weeks = list_finished_weeks(exercises_dir)
     log(f"Scoring {len(weeks)} finished week(s) with {model}, repeat={repeat}, budget={budget_minutes or 'none'} min")
 
-    started, rows = time.monotonic(), []
+    started, rows, scored = time.monotonic(), [], []
     for module_dir in weeks:
         name = os.path.basename(module_dir)
         week_tag = os.path.basename(os.path.dirname(module_dir))
@@ -134,6 +149,7 @@ def evaluate_run(exercises_dir: str, telemetry_dir: Optional[str], root_config: 
                 rec = {"status": "ok", **evaluate_week(module_dir, out_dir, client, model, run_facts, student_level,
                                                         rubric, repeat, log, [telemetry_dir] if telemetry_dir else [])}
                 rows += _csv_rows(rec)
+                scored.append(rec)
             except Exception as err:  # one bad week never stops the others
                 log(f"{name}: failed: {err!r}")
                 rec = {"module_id": name, "status": "error", "error": repr(err), "traceback": traceback.format_exc()[-2000:]}
@@ -144,5 +160,6 @@ def evaluate_run(exercises_dir: str, telemetry_dir: Optional[str], root_config: 
         writer.writeheader()
         writer.writerows(rows)
     write_file(os.path.join(out_dir, "evaluation_summary.csv"), fill, newline="")
+    _write_findings(out_dir, scored, root_config, client, student_level, log)
     log(f"Done in {(time.monotonic() - started) / 60:.1f} min -> {out_dir}")
     return out_dir

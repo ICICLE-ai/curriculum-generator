@@ -1,5 +1,6 @@
 import { getTapisApiUrl, getTapisHeaders } from './client';
 import { parseJwt } from '../../utils/jwt';
+import type { RevisionPlan } from '../../utils/assistant/revision';
 import { getStoredRefreshToken, setStoredRefreshToken } from '../../utils/storage';
 import type {
   TapisJob,
@@ -553,15 +554,15 @@ export async function fetchPhase2RerunStatus(token: string, job: TapisJob, statu
 }
 
 /**
- * Submit a Phase 2 rerun of `parent`: same app, config file and allocation, with the config locked to the original
- * (the pipeline checks its hash). On the CPU queue the GPU request and --nv are left out (needs gpu-request to be
- * INCLUDE_BY_DEFAULT in the app definition).
+ * Shared payload of the CPU/GPU follow-up jobs of `parent`: same app, config file and allocation, with the config
+ * locked to the original (the pipeline checks its hash). On the CPU queue the GPU request and --nv are left out
+ * (needs gpu-request to be INCLUDE_BY_DEFAULT in the app definition).
  */
-export async function submitPhase2Rerun(
+async function submitFollowUp(
   token: string,
   parent: TapisJob,
-  weeks: 'failed' | 'all',
-  queue: 'cpu' | 'gpu'
+  queue: 'cpu' | 'gpu',
+  o: { suffix: string; description: string; parentDirEnv: string; env: Array<{ key: string; value: string }>; notes: Record<string, unknown> }
 ): Promise<TapisJobSubmitResponse> {
   const systemId = parent.execSystemId || 'expanse-tapis-static';
   const sysResp = await fetch(getTapisApiUrl(`/v3/systems/${systemId}?select=rootDir`), { headers: getTapisHeaders(token) });
@@ -573,17 +574,17 @@ export async function submitPhase2Rerun(
   const cpu = queue === 'cpu';
 
   return submitTapisJob(token, {
-    name: `${parent.name}-p2`,
+    name: `${parent.name}${o.suffix}`,
     appId: parent.appId,
     appVersion: parent.appVersion || '1.0.0',
-    description: `Phase 2 rerun of ${parent.name} (${weeks} weeks)`,
+    description: o.description,
     execSystemId: systemId,
     execSystemLogicalQueue: cpu ? 'tapisShared' : 'tapisGPUshared',
     nodeCount: parent.nodeCount || 1,
     coresPerNode: parent.coresPerNode || 12,
     memoryMB: parent.memoryMB || 64000,
     maxMinutes: cpu ? 800 : parent.maxMinutes || 480,
-    // A new job directory: the parent's outputs are copied from RERUN_FROM_DIR, never written to
+    // A new job directory: the parent's outputs are copied from the parent dir, never written to
     execSystemExecDir: '/jobs/${JobUUID}',
     execSystemInputDir: '/jobs/${JobUUID}',
     execSystemOutputDir: '/jobs/${JobUUID}',
@@ -599,11 +600,33 @@ export async function submitPhase2Rerun(
         ...(cpu ? [{ name: 'bind-gpu', arg: '--nv', include: false }] : pick(params.containerArgs, ['bind-gpu'])),
       ],
       envVariables: [
-        { key: 'RERUN_FROM_DIR', value: `${rootDir.replace(/\/+$/, '')}/${(parent.execSystemExecDir || '').replace(/^\/+/, '')}` },
-        { key: 'RERUN_WEEKS', value: weeks },
+        { key: o.parentDirEnv, value: `${rootDir.replace(/\/+$/, '')}/${(parent.execSystemExecDir || '').replace(/^\/+/, '')}` },
+        ...o.env,
         { key: 'TAPIS_REFRESH_TOKEN', value: await ensureRefreshToken(token) },
       ],
     },
-    notes: { parent_job: parent.uuid, parent_name: parent.name, rerun: 'phase2', weeks, queue },
+    notes: { parent_job: parent.uuid, parent_name: parent.name, ...o.notes },
+  });
+}
+
+/** Submit a Phase 2 rerun of `parent`. */
+export function submitPhase2Rerun(token: string, parent: TapisJob, weeks: 'failed' | 'all', queue: 'cpu' | 'gpu'): Promise<TapisJobSubmitResponse> {
+  return submitFollowUp(token, parent, queue, {
+    suffix: '-p2',
+    description: `Phase 2 rerun of ${parent.name} (${weeks} weeks)`,
+    parentDirEnv: 'RERUN_FROM_DIR',
+    env: [{ key: 'RERUN_WEEKS', value: weeks }],
+    notes: { rerun: 'phase2', weeks, queue },
+  });
+}
+
+/** Submit a Phase 3 revision of `parent`: a new job that rebuilds the planned week files on a copy of its run. */
+export function submitRevision(token: string, parent: TapisJob, plan: RevisionPlan): Promise<TapisJobSubmitResponse> {
+  return submitFollowUp(token, parent, 'cpu', {
+    suffix: '-rev',
+    description: `Educator revision of ${parent.name} (${plan.weeks.length} weeks)`,
+    parentDirEnv: 'REVISE_FROM_DIR',
+    env: [{ key: 'REVISION_PLAN', value: JSON.stringify(plan) }],
+    notes: { rerun: 'phase3', weeks: plan.weeks.map((w) => `Week_${String(w.week).padStart(2, '0')}/${w.module_id}`) },
   });
 }

@@ -8,6 +8,8 @@ import { ReviewCard } from './ReviewCard';
 import { JobCard } from './JobCard';
 import { FailureCard } from './FailureCard';
 import { RerunCard } from './RerunCard';
+import { FindingsCard } from './FindingsCard';
+import { RevisionResultCard } from './RevisionResultCard';
 import { ArtifactsCard } from './ArtifactsCard';
 import { SignInCard } from './SignInCard';
 import { HfDatasetsCard } from './HfDatasetsCard';
@@ -23,6 +25,8 @@ export const AssistantCard: React.FC<{ card: Card; agent: CurriculumAgent }> = (
     case 'job': return <JobCard agent={agent} jobUuid={card.jobUuid} />;
     case 'failure': return <FailureCard agent={agent} jobUuid={card.jobUuid} failures={card.failures} />;
     case 'rerun': return <RerunCard agent={agent} jobUuid={card.jobUuid} weeks={card.weeks} />;
+    case 'findings': return <FindingsCard agent={agent} jobUuid={card.jobUuid} />;
+    case 'revision_result': return <RevisionResultCard jobUuid={card.jobUuid} />;
     case 'artifacts': return <ArtifactsCard jobUuid={card.jobUuid} />;
     case 'sign_in': return <SignInCard />;
     case 'hf_datasets': return <HfDatasetsCard agent={agent} candidates={card.candidates} />;

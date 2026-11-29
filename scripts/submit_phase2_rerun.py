@@ -2,8 +2,9 @@
 (frontend/src/services/tapis/jobs.ts, submitPhase2Rerun): a Phase 2 rerun, or a pedagogy evaluation of its finished
 weeks (scripts/evaluate_curriculum.py, or damage_test.py). CPU queue unless --gpu.
 
-    python scripts/submit_phase2_rerun.py <parent job uuid> [--task rerun|evaluate|damage] [--weeks failed|all]
+    python scripts/submit_phase2_rerun.py <parent job uuid> [--task rerun|evaluate|damage|revise] [--weeks failed|all]
         [--eval-args "--repeat 2 --weeks Week_01"] [--app digital-age-edu-test] [--version 1.0.0-dev] [--gpu] [--dry-run]
+        [--revision-plan plan.json  (task revise)]
 
 Reads TAPIS_JWT from .env. The job's LLM credential is TAPIS_REFRESH_TOKEN from the environment, else a 30-day
 refresh token minted from TAPIS_JWT, as the web app does. The config is locked to the parent's: the same config_file
@@ -21,7 +22,9 @@ ENV = os.path.join(os.path.dirname(__file__), "..", ".env")
 # task -> (job name suffix, script the entrypoint runs; None for the Phase 2 rerun and the VLM test)
 TASKS = {"rerun": ("-p2", None), "evaluate": ("-eval", "evaluate_curriculum"), "damage": ("-damage", "damage_test"),
          # Local slide-review model test (scripts/vlm_review_test): reads the parent's saved slide screenshots; GPU only
-         "vlm_test": ("-vlmtest", None)}
+         "vlm_test": ("-vlmtest", None),
+         # Educator-guided revision (REVISE_FROM_DIR + REVISION_PLAN, the web app's submitRevision): CPU queue
+         "revise": ("-rev", None)}
 
 
 def tapis(token, path, body=None):
@@ -49,7 +52,7 @@ def refresh_token(token):
 
 
 def job_payload(parent, root_dir, task, weeks, eval_args, refresh, app_id=None, app_version=None, gpu=False,
-                vlm_env=None, allocation=None):
+                vlm_env=None, allocation=None, revision_plan=None):
     """Job request for `task` on `parent` (a Tapis job record): a new job directory, the parent's config, allocation
     and Expanse bind, and its job directory as the source the entrypoint copies from (or, for vlm_test, reads the
     slide screenshots from). `vlm_env` adds VLM_MODEL / VLLM_SPEC / VLLM_EXTRA_ARGS overrides for vlm_test."""
@@ -62,6 +65,8 @@ def job_payload(parent, root_dir, task, weeks, eval_args, refresh, app_id=None, 
     if task == "vlm_test":
         env = [{"key": "VLM_TEST", "value": "1"}, {"key": "VLM_SHOTS_DIR", "value": from_dir}]
         env += [{"key": k, "value": v} for k, v in (vlm_env or {}).items() if v]
+    elif task == "revise":
+        env = [{"key": "REVISE_FROM_DIR", "value": from_dir}, {"key": "REVISION_PLAN", "value": revision_plan}]
     elif script is None:
         env = [{"key": "RERUN_FROM_DIR", "value": from_dir}, {"key": "RERUN_WEEKS", "value": weeks}]
     else:
@@ -95,7 +100,10 @@ def job_payload(parent, root_dir, task, weeks, eval_args, refresh, app_id=None, 
             "envVariables": env + [{"key": "TAPIS_REFRESH_TOKEN", "value": refresh}],
         },
         "notes": {"parent_job": parent["uuid"], "parent_name": parent["name"], "task": task,
-                  "queue": "gpu" if gpu else "cpu", **({"rerun": "phase2", "weeks": weeks} if task == "rerun" else {})},
+                  "queue": "gpu" if gpu else "cpu", **({"rerun": "phase2", "weeks": weeks} if task == "rerun" else {}),
+                  **({"rerun": "phase3", "weeks": [f"Week_{w['week']:02d}/{w['module_id']}"
+                                                    for w in json.loads(revision_plan)["weeks"]]}
+                     if task == "revise" else {})},
     }
 
 
@@ -109,6 +117,7 @@ def main():
                                        "'none' runs only the NRP reviewers (qwen3, gemma) on the CPU queue")
     p.add_argument("--vllm-spec", help='vlm_test only: pip spec for vLLM (default "vllm<0.19", the last with V100 kernels)')
     p.add_argument("--vllm-args", help='vlm_test only: extra `vllm serve` flags, e.g. "--attention-backend TRITON_ATTN"')
+    p.add_argument("--revision-plan", help="revise only: path to the RevisionPlan JSON file")
     p.add_argument("--allocation", help="Slurm account to charge, e.g. ohs120 (default: the parent's, e.g. uot260)")
     p.add_argument("--app", help="App id (default: the parent's)")
     p.add_argument("--version", help="App version (default: the parent's)")
@@ -116,13 +125,19 @@ def main():
     p.add_argument("--dry-run", action="store_true", help="print the request (token hidden) without submitting")
     args = p.parse_args()
 
+    if args.task == "revise" and not args.revision_plan:
+        p.error("--task revise needs --revision-plan <file.json>")
+    plan = None
+    if args.task == "revise":
+        with open(args.revision_plan, encoding="utf-8") as f:
+            plan = json.dumps(json.load(f), separators=(",", ":"))
     token = next(line.split("=", 1)[1].strip().strip("\"'") for line in open(ENV) if line.startswith("TAPIS_JWT="))
     parent = tapis(token, f"/jobs/{args.parent}")
     root_dir = tapis(token, f"/systems/{parent['execSystemId']}?select=rootDir")["rootDir"]
     refresh = "<hidden>" if args.dry_run else refresh_token(token)
     payload = job_payload(parent, root_dir, args.task, args.weeks, args.eval_args, refresh, args.app, args.version,
                           args.gpu, {"VLM_MODEL": args.vlm_model, "VLLM_SPEC": args.vllm_spec,
-                                     "VLLM_EXTRA_ARGS": args.vllm_args}, args.allocation)
+                                     "VLLM_EXTRA_ARGS": args.vllm_args}, args.allocation, plan)
     if args.dry_run:
         print(json.dumps(payload, indent=2))
         return

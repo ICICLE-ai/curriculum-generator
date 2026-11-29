@@ -92,5 +92,8 @@ export const TOOL_DEFINITIONS = [
     ['plan']
   ),
   fn('propose_submit', 'Show the review card with the Submit button. Does not submit by itself.'),
+  fn('get_evaluation_findings', "Read the plain-English findings of a finished run's lesson evaluation (what could be better in each week).", uuid, ['uuid']),
+  fn('propose_revision', 'Show the findings card where the educator accepts, edits or dismisses fixes and submits a revision. Does not revise by itself.', uuid, ['uuid']),
+  fn('get_revision_results', 'Show what a finished revision job changed, with before/after scores and downloads.', uuid, ['uuid']),
   fn('propose_rerun', 'Show a rerun card for a finished run. Does not rerun by itself.', { ...uuid, weeks: { type: 'string', enum: ['failed', 'all'] } }, ['uuid', 'weeks']),
 ];

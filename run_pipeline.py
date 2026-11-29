@@ -180,13 +180,36 @@ def _run_phase2(config_path, output_dir):
 # -----------------------------
 # MAIN PIPELINE
 # -----------------------------
-def run_pipeline(config_path, phase="all", from_run=None, weeks="failed", from_bank=None):
+def _run_phase3(config_path, output_dir, from_run, plan):
+    """Phase 3: educator-guided revision of a copy of the finished run's weeks (digitalagedu/core/llm/revise.py)."""
+    from digitalagedu.core.llm import revise
+    from digitalagedu.core.llm.ai_setup import configure_model_slots, get_instructor_client, get_openai_client
+    execution = load_config(config_path).execution
+    configure_model_slots(dict(execution.llm_concurrency or {}))  # same per-model caps as Phase 2
+    base_url = execution.llm_base_url
+    client, code_client = get_instructor_client(base_url=base_url), get_openai_client(base_url=base_url)
+    os.environ.pop("NRP_LLM_API", None)  # the clients hold the key; revised slide code must not find it
+    src_ex = os.path.join(_resolve_phase1_source(from_run, output_dir)[0], "exercises")
+    ex = os.path.join(output_dir, "exercises")
+    revise.copy_evaluation(src_ex, ex)
+    revise.revise_run(ex, output_dir, load_config(config_path), plan, client, code_client)
+
+
+def run_pipeline(config_path, phase="all", from_run=None, weeks="failed", from_bank=None, revision_plan=None):
     # Load configuration
     config = load_config(config_path)
     output_dir = config.output.directory
     if from_run and from_bank:
         raise ValueError("Pass either --from-run or --from-bank, not both")
-    if from_run:
+    plan = None
+    if phase == "3":
+        if not (from_run and revision_plan):
+            raise ValueError("--phase 3 needs --from-run and --revision-plan")
+        from digitalagedu.core.eval.revision_types import RevisionPlan
+        plan = RevisionPlan.model_validate_json(revision_plan)  # a bad plan fails now, not after staging
+        _check_refresh_token()
+        stage_phase2_rerun(from_run, output_dir, config_path, "failed")  # keeps only the finished weeks
+    elif from_run:
         if phase not in ["2", "llm"]:
             raise ValueError("--from-run reruns Phase 2 only; pass --phase 2")
         _check_refresh_token()
@@ -206,6 +229,14 @@ def run_pipeline(config_path, phase="all", from_run=None, weeks="failed", from_b
     )
 
     try:
+        if phase == "3":
+            tracker.start_stage("curriculum_synthesis", details="Revising weeks with the educator's requests...")
+            _run_phase3(config_path, output_dir, from_run, plan)
+            tracker.complete_stage("curriculum_synthesis")
+            tracker.finish_all()
+            print("\nPhase 3 completed successfully")
+            return "Phase 3 completed"
+
         # Direct Phase 2 Dispatch (when running standalone Phase 2 after vLLM startup)
         if phase in ["2", "llm"]:
             tracker.start_stage("curriculum_synthesis", details="Triggering Phase 2 LLM Autonomous Curriculum Generation...")
@@ -520,9 +551,9 @@ if __name__ == "__main__":
     parser.add_argument("config_path", help="Path to YAML config file")
     parser.add_argument(
         "--phase",
-        choices=["all", "1", "2", "cv", "llm"],
+        choices=["all", "1", "2", "3", "cv", "llm"],
         default="all",
-        help="Pipeline phase to execute: 1/cv (Vision Models), 2/llm (Multi-Agent LLM), all (Sequential)"
+        help="Pipeline phase to execute: 1/cv (Vision Models), 2/llm (Multi-Agent LLM), 3 (educator revision of a finished run), all (Sequential)"
     )
     parser.add_argument("--from-run", default=None,
                         help="Phase 2 rerun: the finished run's job directory, whose Phase 1 outputs are copied here")
@@ -530,5 +561,7 @@ if __name__ == "__main__":
                         help="Content Bank mode: existing Phase 1 job or output directory to reuse with a new YAML (bypasses config lock)")
     parser.add_argument("--weeks", choices=["failed", "all"], default="failed",
                         help="With --from-run: regenerate only failed/unfinished weeks (default) or all weeks")
+    parser.add_argument("--revision-plan", default=None, help="Phase 3: the RevisionPlan JSON (REVISION_PLAN)")
     args = parser.parse_args()
-    run_pipeline(args.config_path, phase=args.phase, from_run=args.from_run, weeks=args.weeks, from_bank=args.from_bank)
+    run_pipeline(args.config_path, phase=args.phase, from_run=args.from_run, weeks=args.weeks, from_bank=args.from_bank,
+                 revision_plan=args.revision_plan)

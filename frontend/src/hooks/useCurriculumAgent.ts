@@ -10,10 +10,12 @@ import {
   fetchUserJobs,
   parseJobJson,
   submitPhase2Rerun,
+  submitRevision,
   submitTapisJob,
   TAPIS_DATASETS_DIR,
   type TapisJobSubmitResponse,
 } from '../services/tapis';
+import type { RevisionPlan } from '../utils/assistant/revision';
 import { runAgentTurn } from '../utils/assistant/agent';
 import { validateDatasetPlan } from '../utils/assistant/datasetPlan';
 import { DEFAULT_DRAFT, draftContext, draftYaml, setDataset, validateDraft } from '../utils/assistant/draft';
@@ -52,6 +54,9 @@ const TOOL_STATUS: Record<string, string> = {
   get_rerun_status: 'Checking what can be rerun...',
   propose_submit: 'Preparing your review...',
   propose_rerun: 'Preparing the rerun...',
+  get_evaluation_findings: 'Reading the lesson review...',
+  propose_revision: 'Preparing the review card...',
+  get_revision_results: 'Reading the revision results...',
   search_datasets: 'Searching public datasets...',
   inspect_hf_datasets: 'Looking at the datasets...',
   propose_dataset_plan: 'Planning how to clean the dataset...',
@@ -263,6 +268,26 @@ export function useCurriculumAgent(): CurriculumAgent {
     [post, signIn, track]
   );
 
+  const revise = useCallback(
+    async (jobUuid: string, plan: RevisionPlan): Promise<TapisJobSubmitResponse> => {
+      if (busyRef.current) throw new Error('Please wait, the assistant is busy.');
+      setBusyBoth(true);
+      try {
+        const { token } = auth();
+        const job = await submitRevision(token, await fetchJobDetails(token, jobUuid), plan);
+        track({ jobUuid: job.uuid, name: job.name, kind: 'revision', parentUuid: jobUuid, lastStatus: job.status });
+        post({ role: 'assistant', text: 'Your revision has been submitted.', card: { kind: 'job', jobUuid: job.uuid } });
+        return job;
+      } catch (e) {
+        if (isAuthError(e)) signIn();
+        throw e;
+      } finally {
+        setBusyBoth(false);
+      }
+    },
+    [post, signIn, track]
+  );
+
   const prepareDataset = useCallback(async (): Promise<TapisJobSubmitResponse> => {
     if (busyRef.current) throw new Error('Please wait, the assistant is busy.');
     const plan = ref.current.datasetPlan?.plan;
@@ -357,6 +382,8 @@ export function useCurriculumAgent(): CurriculumAgent {
             } else if (run.kind !== 'phase1' && status === 'FAILED') {
               const failures = await jobFailures(token, run.jobUuid);
               post({ role: 'assistant', text: `${run.name} had problems.`, card: { kind: 'failure', jobUuid: run.jobUuid, failures } });
+            } else if (run.kind === 'revision' && status === 'FINISHED') {
+              post({ role: 'assistant', text: `${run.name} is done.`, card: { kind: 'revision_result', jobUuid: run.jobUuid } });
             } else if (run.kind !== 'phase1' && status === 'FINISHED') {
               post({ role: 'assistant', text: `${run.name} is done. Your files are ready.`, card: { kind: 'artifacts', jobUuid: run.jobUuid } });
             }
@@ -381,5 +408,5 @@ export function useCurriculumAgent(): CurriculumAgent {
     return () => clearInterval(id);
   }, [finishDataset, following, post, signIn, track, update]);
 
-  return { state, busy, status, error, send, editDraft, submit, rerun, editDatasetPlan, prepareDataset, reset };
+  return { state, busy, status, error, send, editDraft, submit, rerun, revise, editDatasetPlan, prepareDataset, reset };
 }

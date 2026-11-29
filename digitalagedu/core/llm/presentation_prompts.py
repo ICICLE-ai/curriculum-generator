@@ -5,6 +5,7 @@ from typing import Dict, Any, List, Optional, Literal, Tuple
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from digitalagedu.core.llm.schemas import Module, ProblemStatementSchema
+from digitalagedu.core.llm.context import educator_requests_block
 from digitalagedu.core.llm.telemetry import build_telemetry_prompt_summary, format_milestone_subsystems
 
 SUBPROCESS_TIMEOUT_SECONDS = 180
@@ -348,7 +349,8 @@ def build_lesson_plan_prompt(
     problem_formulation: ProblemStatementSchema,
     solution_code: str,
     telemetry: Dict[str, Any],
-    artifacts: Optional[Dict[str, str]] = None
+    artifacts: Optional[Dict[str, str]] = None,
+    *, educator_requests: Optional[List[str]] = None
 ) -> str:
     """Prompt for the lesson planner: the module, its verified solution, this run's telemetry and artifacts."""
     title = problem_formulation.title or module.title
@@ -382,7 +384,7 @@ AVAILABLE AUTHENTIC PIPELINE ARTIFACTS:
 
 DIRECTIVE:
 Plan this week's lecture deck as 10 to 16 slides following the teaching order. Identify the methods the module relies
-on, explain each one before it is used, and finish by applying them to this run's data."""
+on, explain each one before it is used, and finish by applying them to this run's data.{educator_requests_block(educator_requests)}"""
 
 
 SLIDE_BUILDER_SYSTEM = """You are an expert Presentation Designer and Python Developer.

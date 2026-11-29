@@ -12,6 +12,7 @@ import {
 import { inspectDataset as inspectHfDataset, searchDatasets } from '../../services/huggingface';
 import { applyPatch, editWeek, missingFields, setWeekPlan, validateDraft } from './draft';
 import { describePlan, validateDatasetPlan } from './datasetPlan';
+import { loadFindings } from './revisionFiles';
 import { explainFailure, parseFailures } from './failures';
 import type { AssistantState, Card, Draft, HfDatasetInfo, ModuleFailure, PatchResult } from './types';
 
@@ -150,6 +151,14 @@ export async function executeTool(name: string, args: any, ctx: ToolContext): Pr
     case 'propose_rerun':
       ctx.postCard({ kind: 'rerun', jobUuid: String(args.uuid), weeks: args.weeks === 'all' ? 'all' : 'failed' });
       return { ok: true, note: 'Rerun card shown. Nothing reruns until the educator clicks it.' };
+    case 'get_evaluation_findings':
+      return loadFindings(token, String(args.uuid));
+    case 'propose_revision':
+      ctx.postCard({ kind: 'findings', jobUuid: String(args.uuid) });
+      return { ok: true, note: 'Findings card shown. Nothing is revised until the educator clicks Submit on it.' };
+    case 'get_revision_results':
+      ctx.postCard({ kind: 'revision_result', jobUuid: String(args.uuid) });
+      return { ok: true, note: 'Results card shown.' };
     default:
       return { error: `Unknown tool ${name}` };
   }

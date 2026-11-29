@@ -95,7 +95,7 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
   const [imageSize, setImageSize] = useState<number>(518);
   const [maxSamples, setMaxSamples] = useState<number | null>(null);
   const [seed, setSeed] = useState<number>(6767);
-  const [pedagogyEval, setPedagogyEval] = useState<boolean>(false);
+  const [pedagogyEval, setPedagogyEval] = useState<boolean>(true);
 
   // 4. Syllabus & Lessons
   const [subject, setSubject] = useState<string>(initialPreset.subject);

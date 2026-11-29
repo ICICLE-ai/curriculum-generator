@@ -8,6 +8,7 @@ const KIND_LABEL: Record<TrackedRun['kind'], string> = {
   phase1: 'Analysing images (Phase 1)',
   phase2: 'Writing lessons (Phase 2)',
   rerun: 'Rerunning weeks',
+  revision: 'Revising weeks',
 };
 
 const elapsed = (ms: number) => {

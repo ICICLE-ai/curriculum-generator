@@ -2,6 +2,7 @@
 import type { ConfigFormData } from '../yamlGenerator';
 import type { CurriculumModule } from '../../presets';
 import type { TapisJobSubmitResponse } from '../../services/tapis';
+import type { RevisionPlan } from './revision';
 
 /** How much coding the students have done; '' = not asked yet. Folded into target_level when the YAML is written. */
 export type CodingExperience = '' | 'none' | 'some' | 'comfortable';
@@ -105,6 +106,8 @@ export type Card =
   | { kind: 'job'; jobUuid: string }
   | { kind: 'failure'; jobUuid: string; failures: ModuleFailure[] }
   | { kind: 'rerun'; jobUuid: string; weeks: 'failed' | 'all' }
+  | { kind: 'findings'; jobUuid: string }
+  | { kind: 'revision_result'; jobUuid: string }
   | { kind: 'artifacts'; jobUuid: string }
   | { kind: 'sign_in' }
   | { kind: 'hf_datasets'; candidates: HfDatasetInfo[] } // snapshot: candidates don't change
@@ -122,7 +125,7 @@ export interface ChatMessage {
 export interface TrackedRun {
   jobUuid: string;
   name: string;
-  kind: 'phase1' | 'phase2' | 'rerun' | 'dataset';
+  kind: 'phase1' | 'phase2' | 'rerun' | 'revision' | 'dataset';
   /** Date.now() when the app started tracking it; absent on runs saved before this field existed */
   startedAt?: number;
   /** dataset runs: the cluster path the prepared dataset lands in */
@@ -153,6 +156,8 @@ export interface CurriculumAgent {
   submit(): Promise<TapisJobSubmitResponse>;
   /** Only the rerun card's button calls this. */
   rerun(jobUuid: string, weeks: 'failed' | 'all'): Promise<TapisJobSubmitResponse>;
+  /** Only the findings card's Submit button calls this. */
+  revise(jobUuid: string, plan: RevisionPlan): Promise<TapisJobSubmitResponse>;
   /** Card-side edits of the dataset plan; the result is checked with validateDatasetPlan before it is kept. */
   editDatasetPlan(fn: (p: DatasetPlan) => DatasetPlan, note?: string): void;
   /** Only the dataset plan card's "Download and prepare" button calls this. */

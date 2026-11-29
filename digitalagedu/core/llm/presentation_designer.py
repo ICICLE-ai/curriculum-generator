@@ -136,13 +136,15 @@ class PresentationDesigner:
         problem_formulation: ProblemStatementSchema,
         solution_code: str,
         telemetry: Dict[str, Any],
-        artifacts: Optional[Dict[str, str]] = None
+        artifacts: Optional[Dict[str, str]] = None,
+        *, educator_requests: Optional[List[str]] = None
     ) -> Optional[LessonPlan]:
         """The planner model orders the week's deck as goal -> overview -> method -> why -> application slides;
         LessonPlan's validators re-ask until the flow, method depth and code placement hold."""
         if not self.client:
             return None
-        prompt = build_lesson_plan_prompt(module, problem_formulation, solution_code, telemetry, artifacts)
+        prompt = build_lesson_plan_prompt(module, problem_formulation, solution_code, telemetry, artifacts,
+                                          educator_requests=educator_requests)
         plan = None
         # Re-asks at low effort often repeat the same violation until the week is lost (runs 2317, 8728), so one fresh
         # attempt at high effort comes before giving up; it is slower, but only runs when the week would otherwise fail
@@ -435,7 +437,8 @@ class PresentationDesigner:
         telemetry: Dict[str, Any],
         output_path: str,
         artifacts: Optional[Dict[str, str]] = None,
-        trace=None
+        trace=None,
+        *, educator_requests: Optional[List[str]] = None
     ) -> Optional[str]:
         """
         Plans the week as a lesson (goal -> overview -> method -> why -> application), then builds a title slide,
@@ -451,7 +454,8 @@ class PresentationDesigner:
             problem_formulation=problem_formulation,
             solution_code=solution_code,
             telemetry=telemetry,
-            artifacts=artifacts
+            artifacts=artifacts,
+            educator_requests=educator_requests
         )
         if not plan:
             raise RuntimeError(f"Lesson planning failed to generate a plan for '{module.title}'.")
