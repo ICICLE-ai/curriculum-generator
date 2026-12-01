@@ -25,7 +25,8 @@ interface JobArtifactsCardProps {
   macroStatus: string;
   job: TapisJob | null;
   token: string | null;
-  onDownloadArtifact: (filename: string) => void;
+  /** `path` is relative to the job folder; a folder downloads as a .zip */
+  onDownloadArtifact: (path: string, isDir?: boolean, onProgress?: (bytes: number) => void) => Promise<void> | void;
 }
 
 function renderFileIcon(name: string, isDir: boolean): React.ReactNode {
@@ -78,6 +79,18 @@ export const JobArtifactsCard: React.FC<JobArtifactsCardProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [previewFile, setPreviewFile] = useState<{ name: string; path: string } | null>(null);
+  const [downloading, setDownloading] = useState<string | null>(null); // path being fetched; zipping a folder takes a while
+  const [received, setReceived] = useState(0);
+  const download = async (path: string, isDir = false) => {
+    setDownloading(path);
+    setReceived(0);
+    try {
+      await onDownloadArtifact(path, isDir, setReceived);
+    } finally {
+      setDownloading(null);
+    }
+  };
+  const zipping = `Zipping...${received ? ` ${formatBytes(received)}` : ''}`;
   const [previewContent, setPreviewContent] = useState<string | null>(null);
   const [isPreviewLoading, setIsPreviewLoading] = useState<boolean>(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -209,10 +222,21 @@ export const JobArtifactsCard: React.FC<JobArtifactsCardProps> = ({
         </div>
 
         {breadcrumbs.length > 0 && (
-          <button type="button" className="btn btn-sm btn-secondary" onClick={handleNavigateUp}>
-            <ArrowUp size={13} aria-hidden="true" />
-            <span>Up</span>
-          </button>
+          <div className="row">
+            <button
+              type="button"
+              className="btn btn-sm btn-secondary"
+              onClick={() => download(currentSubpath, true)}
+              disabled={downloading !== null}
+            >
+              <Download size={13} aria-hidden="true" />
+              <span>{downloading === currentSubpath ? zipping : 'Download folder'}</span>
+            </button>
+            <button type="button" className="btn btn-sm btn-secondary" onClick={handleNavigateUp}>
+              <ArrowUp size={13} aria-hidden="true" />
+              <span>Up</span>
+            </button>
+          </div>
         )}
       </div>
 
@@ -274,14 +298,26 @@ export const JobArtifactsCard: React.FC<JobArtifactsCardProps> = ({
                     </td>
                     <td className="col-right">
                       {isDir ? (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-secondary"
-                          onClick={() => handleOpenFolder(it.name)}
-                        >
-                          <span>Open</span>
-                          <ChevronRight size={13} aria-hidden="true" />
-                        </button>
+                        <div className="col-end">
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-secondary"
+                            onClick={() => download(it.path, true)}
+                            disabled={downloading !== null}
+                            aria-label={`Download ${it.name} as a zip`}
+                          >
+                            <Download size={13} aria-hidden="true" />
+                            <span>{downloading === it.path ? zipping : 'Zip'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-secondary"
+                            onClick={() => handleOpenFolder(it.name)}
+                          >
+                            <span>Open</span>
+                            <ChevronRight size={13} aria-hidden="true" />
+                          </button>
+                        </div>
                       ) : (
                         <div className="col-end">
                           {canPreview && (
@@ -297,7 +333,8 @@ export const JobArtifactsCard: React.FC<JobArtifactsCardProps> = ({
                           <button
                             type="button"
                             className="btn btn-sm btn-primary"
-                            onClick={() => onDownloadArtifact(it.path)}
+                            onClick={() => download(it.path)}
+                            disabled={downloading !== null}
                           >
                             <Download size={13} aria-hidden="true" />
                             <span>Download</span>
@@ -335,7 +372,7 @@ export const JobArtifactsCard: React.FC<JobArtifactsCardProps> = ({
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
-                onClick={() => onDownloadArtifact(previewFile.path)}
+                onClick={() => download(previewFile.path)}
               >
                 <Download size={13} aria-hidden="true" />
                 <span>Download</span>

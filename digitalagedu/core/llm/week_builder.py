@@ -32,6 +32,7 @@ from digitalagedu.core.llm.slide_deck_repl import collect_deck_artifacts
 from digitalagedu.core.llm.generation_trace import GenerationTrace, condense_log
 from digitalagedu.core.llm.self_healing import ContractRevisionNeeded, verify_with_self_healing
 from digitalagedu.core.llm import gates, lineage
+from digitalagedu.core.llm.student_pack import build_student_pack
 
 MAX_CONTRACT_REVISIONS = 1
 
@@ -156,6 +157,7 @@ def build_week(run: WeekRun, module: Module, prepared_formulation: Optional[Prob
         try:
             # Steps 0-3 rerun once with a revised contract if the Arbiter rules the contract at fault
             revision_feedback, revision_verdict, escalations, failure_reason = None, None, [], ""
+            accessed: List[str] = []  # fixture paths the final sandbox run read, for the student pack
             for revision in range(1 + MAX_CONTRACT_REVISIONS):
                 # 0. Agent 0: Problem Formulation with Subsystem Contracts & Cumulative Memory (first one from Stage A)
                 if revision == 0 and prepared_formulation is not None:
@@ -227,7 +229,7 @@ def build_week(run: WeekRun, module: Module, prepared_formulation: Optional[Prob
                     success, log, failures, round_escalations, unit_test, solution_code = verify_with_self_healing(
                         client, code_client, models.coder, module, problem_formulation, qa_prompt, exercise_prompt,
                         unit_test, solution_code, run.artifact_source_dirs, trace, fixture_note,
-                        arbiter_model=models.arbiter,
+                        arbiter_model=models.arbiter, accessed=accessed,
                     )
                     escalations += round_escalations
                     break
@@ -309,6 +311,10 @@ def build_week(run: WeekRun, module: Module, prepared_formulation: Optional[Prob
                 raise RuntimeError(f"Presentation deck was not generated for module '{module.id}'.")
             print(f"  -> Saved AI Presentation Deck: {saved_deck}")
             print(f"  -> Saved all module assets to '{week_dir}/'")
+
+            # 6. Student and teacher packs: the files the verified run read, proven to run on their own
+            print(f"6. Building student pack ({module.id})...")
+            build_student_pack(week_dir, run.artifact_source_dirs, accessed, module=module)
             result.ok = True
 
         except Exception as mod_err:

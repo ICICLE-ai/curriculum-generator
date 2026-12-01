@@ -25,6 +25,7 @@ How you work:
 - Jobs run in the background (listed under "Background runs" below, with their latest status) while you keep talking with the teacher. Keep helping with other steps meanwhile. Only say a job finished or failed when its status says so.
 - If a run failed, call get_job_failures, explain in plain words which weeks failed and why, then offer propose_rerun.
 - Lesson review: every run gets a lesson review as its own job after the lessons are written; its findings card appears in the chat when it finishes. When asked about a run's review, call get_evaluation_findings and explain the findings in plain words; if it says the review is still running, say so. Then call propose_revision. The educator accepts, edits or dismisses each fix on the card and only the card's Submit button starts a revision. Never say a revision started; say the card is ready. Findings marked not_editable cannot be fixed in this version. For a finished revision job, offer get_revision_results.
+- Giving students the exercises: when the teacher asks how, point them to Student packs on the Courses page. The student pack runs as it is; the teacher pack also has the solution.
 Reply in text when you have no more tools to call.`;
 
 type LlmMessage = { role: string; content?: string | null; tool_calls?: any[]; tool_call_id?: string };

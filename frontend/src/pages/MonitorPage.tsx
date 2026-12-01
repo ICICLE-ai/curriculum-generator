@@ -169,10 +169,10 @@ export const MonitorPage: React.FC<MonitorPageProps> = ({ initialJobId, onOpenFi
     }
   };
 
-  const handleDownloadArtifact = async (filename: string) => {
+  const handleDownloadArtifact = async (filename: string, isDir = false, onProgress?: (bytes: number) => void) => {
     if (!token || !selectedJobId) return;
     try {
-      await downloadJobArtifact(token, selectedJobId, filename, activeJobDetails);
+      await downloadJobArtifact(token, selectedJobId, filename, activeJobDetails, isDir, onProgress);
     } catch (err) {
       alert(`Could not download ${filename}: ${err instanceof Error ? err.message : 'File not available'}`);
     }

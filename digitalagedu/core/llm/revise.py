@@ -105,6 +105,10 @@ def _revise_week(week, week_dir, make_ctx, eval_dir, log, rescore) -> Dict[str, 
             res = RebuildResult(t, error=f"The rebuild crashed ({err!r}); the original was kept.")
         results.append(res)
     changed = any(r.changed for r in results)
+    if changed:  # the pack holds the exercise, overview and deck
+        from digitalagedu.core.llm.student_pack import build_student_pack, write_index
+        build_student_pack(week_dir, ctx.fixture_dirs, module=ctx.module)
+        write_index(os.path.dirname(os.path.dirname(week_dir)), [ctx.module])
     rnd = {"job_uuid": os.getenv("_tapisJobUUID") or None, "created": datetime.now(timezone.utc).isoformat(),
            "history_dir": f"history/{os.path.basename(hist)}", "targets": list(week.targets),
            "requests": list(week.requests),
@@ -182,5 +186,12 @@ def revise_run(exercises_dir: str, telemetry_dir: Optional[str], root_config: An
         except Exception as err:  # one bad week never stops the others
             log(f"{week.module_id}: failed: {err!r}")
             failures.append(f"{week.module_id}: {err!r}")
+    # The copied weeks keep their packs, so the index lists every week of the course, not only the revised ones
+    try:
+        from digitalagedu.core.llm.main import _build_modules
+        from digitalagedu.core.llm.student_pack import write_index
+        write_index(exercises_dir, _build_modules(root_config, telemetry, client, models.planner, exercises_dir))
+    except Exception as err:
+        log(f"student pack index not written: {err!r}")
     if failures:
         raise RuntimeError(f"Revision finished with {len(failures)} failed target(s):\n" + "\n".join(failures))

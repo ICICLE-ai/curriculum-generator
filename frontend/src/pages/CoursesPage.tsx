@@ -4,6 +4,7 @@ import { fetchUserJobs, parseJobJson, type TapisJob } from '../services/tapis';
 import { getStoredToken } from '../utils/storage';
 import { PageHeader, StatusBadge } from '../components/ui';
 import { ArtifactsCard } from '../components/assistant/ArtifactsCard';
+import type { StudentPack } from '../utils/studentPacks';
 import { useScreenReport } from '../utils/assistant/screen';
 
 /** What kind of course job this is: Phase 2 (auto, rerun or from an archive), a revision, or neither. */
@@ -18,6 +19,7 @@ export const CoursesPage: React.FC<{ onOpenFiles: (jobUuid: string) => void }> =
   const [courses, setCourses] = useState<TapisJob[]>([]);
   const [reviews, setReviews] = useState<Record<string, string>>({}); // course uuid -> status of its newest lesson review job
   const [selected, setSelected] = useState('');
+  const [packs, setPacks] = useState<StudentPack[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -48,7 +50,7 @@ export const CoursesPage: React.FC<{ onOpenFiles: (jobUuid: string) => void }> =
   }, [load]);
 
   const parentName = (j: TapisJob) => parseJobJson(j.notes).parent_name || parseJobJson(j.notes).content_bank_archive || '—';
-  useScreenReport('Courses', { courses: courses.map((j) => ({ name: j.name, kind: kindOf(j), from: parentName(j), finished: j.ended, review: reviews[j.uuid] ?? 'none' })), selected });
+  useScreenReport('Courses', { courses: courses.map((j) => ({ name: j.name, kind: kindOf(j), from: parentName(j), finished: j.ended, review: reviews[j.uuid] ?? 'none' })), selected, studentPacks: packs.map((p) => `Week ${p.week}: ${p.title}`) });
 
   return (
     <div className="page-container">
@@ -111,7 +113,7 @@ export const CoursesPage: React.FC<{ onOpenFiles: (jobUuid: string) => void }> =
 
       {selected && (
         <div className="stack" data-tour="courses-files">
-          <ArtifactsCard key={selected} jobUuid={selected} onOpenFiles={onOpenFiles} />
+          <ArtifactsCard key={selected} jobUuid={selected} onOpenFiles={onOpenFiles} onPacks={setPacks} />
         </div>
       )}
     </div>

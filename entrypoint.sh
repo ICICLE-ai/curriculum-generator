@@ -89,6 +89,19 @@ if [ -n "${EVAL_FROM_DIR// /}" ]; then
 fi
 
 # ==============================================================================
+# Student packs for a finished run (scripts/build_student_packs.py): no pipeline, no LLM, CPU queue. PACKS_FROM_DIR is
+# that run's job directory; its Phase 1 outputs and finished weeks are copied here and each week's student and teacher
+# zips plus exercises/student_packs.json are written into ./outputs/<run>/exercises/
+# ==============================================================================
+if [ -n "${PACKS_FROM_DIR// /}" ]; then
+    echo "=================================================="
+    echo "STUDENT PACKS of ${PACKS_FROM_DIR}"
+    echo "=================================================="
+    python /app/scripts/build_student_packs.py --config "${CONFIG_FILE}" --from-run "${PACKS_FROM_DIR}"
+    exit 0
+fi
+
+# ==============================================================================
 # Phase 2 rerun (set by the web app's "Run Phase 2 again"): no Phase 1, so it runs on the CPU queue. Phase 1's
 # outputs are copied from the finished run's job directory; RERUN_WEEKS is "failed" (default) or "all"
 # ==============================================================================

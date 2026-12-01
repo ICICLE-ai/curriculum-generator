@@ -18,25 +18,8 @@ from digitalagedu.core.llm.syllabus_architect import formulate_syllabus, modules
 from digitalagedu.core.eval.load import latest_formulation, list_finished_weeks
 from digitalagedu.core.llm.sandbox import describe_sandbox_fixtures
 from digitalagedu.core.llm import lineage
+from digitalagedu.core.llm.student_pack import STUDENT_REQUIREMENTS, write_index  # run_pipeline imports the list from here
 from digitalagedu.core.llm.week_builder import WeekRun, WeekResult, build_week, finished_week, init_worker
-
-# The packages students install for every week; Phase 1 packaging writes the same list (run_pipeline.py)
-STUDENT_REQUIREMENTS = (
-    "numpy>=1.24\n"
-    "pandas>=2.0\n"
-    "matplotlib>=3.7\n"
-    "seaborn>=0.13\n"
-    "pillow>=10.0\n"
-    "opencv-python>=4.8\n"
-    "gradio>=4.0\n"
-    "torch>=2.0\n"
-    "torchvision>=0.15\n"
-    "scikit-learn>=1.0\n"
-    "scikit-image>=0.21\n"
-    "scipy>=1.10\n"
-    "timm>=0.9\n"
-    "segment-anything>=1.0\n"
-)
 
 
 def _write_syllabus(syllabus_plan: SyllabusPlanSchema, curriculum: Any, num_weeks: int, output_dir: str):
@@ -266,6 +249,8 @@ def generate_llm_curriculum(
 
     # Stage C: provenance and the run's verdict, written only here in the parent
     write_file(os.path.join(output_dir, "requirements.txt"), lambda f: f.write(STUDENT_REQUIREMENTS))
+
+    write_index(output_dir, modules_list)  # exercises/student_packs.json, for the app's download list
 
     # Reconcile provenance.json with LLM Agent 0 evaluated artifact bindings; only completed modules are recorded
     lineage.reconcile_module_bindings(

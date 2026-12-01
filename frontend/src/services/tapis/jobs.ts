@@ -242,8 +242,24 @@ export async function fetchJobLogs(
  * Saves a fetched file to the user's computer. The object URL stays alive for a minute: revoking it right after
  * click() can cut off a download the browser is still writing (a truncated .pptx PowerPoint "can't read").
  */
-async function saveResponseAsFile(resp: Response, filename: string): Promise<void> {
-  const blob = await resp.blob();
+async function saveResponseAsFile(resp: Response, filename: string, onProgress?: (bytes: number) => void): Promise<void> {
+  let blob: Blob;
+  if (onProgress && resp.body) {
+    // Tapis streams zips at ~100 KB/s (a 5 MB week took 57 s), so report bytes received as they arrive
+    const reader = resp.body.getReader();
+    const parts: BlobPart[] = [];
+    let received = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value);
+      received += value.length;
+      onProgress(received);
+    }
+    blob = new Blob(parts);
+  } else {
+    blob = await resp.blob();
+  }
   const downloadUrl = window.URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = downloadUrl;
@@ -261,35 +277,35 @@ export async function downloadJobArtifact(
   token: string,
   jobUuid: string,
   filename: string,
-  jobDetails?: TapisJob | null
+  jobDetails?: TapisJob | null,
+  isDir = false,
+  onProgress?: (bytes: number) => void
 ): Promise<void> {
-  // 1. Try dynamic file discovery on the execution system
-  if (jobDetails) {
-    const listing = await listJobOutputFiles(token, jobDetails);
-    if (listing && listing.filePaths.length > 0) {
-      const matchPath = listing.filePaths.find(
-        (p) => p.endsWith(`/${filename}`) || p === filename
-      );
-      if (matchPath) {
-        try {
-          const contentUrl = getTapisApiUrl(`/v3/files/content/${listing.systemId}/${matchPath.replace(/^\/+/, '')}`);
-          const resp = await fetch(contentUrl, {
-            method: 'GET',
-            headers: { 'X-Tapis-Token': token.trim() },
-          });
-          if (resp.ok) {
-            await saveResponseAsFile(resp, filename.split('/').pop() || filename);
-            return;
-          }
-        } catch {
-          // Fall through to the Jobs API
-        }
+  // A folder comes as one .zip, so a week's exercises keep the data files they read next to them
+  const saveAs = `${filename.split('/').pop() || filename}${isDir ? '.zip' : ''}`;
+  // 1. The file straight from the job's folder. `filename` is relative to that folder (the file browser's paths), so
+  // no lookup is needed: the old recursive listing of the whole job folder had not answered after 170 s on a
+  // Phase 2 job, while this took under a second
+  const outputDir = (jobDetails?.execSystemOutputDir || jobDetails?.archiveSystemDir || '').replace(/^\/+|\/+$/g, '');
+  if (jobDetails && outputDir) {
+    const systemId = jobDetails.execSystemId || jobDetails.archiveSystemId || 'expanse-tapis-static';
+    const path = `${outputDir}/${filename.replace(/^\/+/, '')}`;
+    try {
+      const resp = await fetch(getTapisApiUrl(`/v3/files/content/${systemId}/${path}${isDir ? '?zip=true' : ''}`), {
+        method: 'GET',
+        headers: { 'X-Tapis-Token': token.trim() },
+      });
+      if (resp.ok) {
+        await saveResponseAsFile(resp, saveAs, onProgress);
+        return;
       }
+    } catch {
+      // Fall through to the Jobs API
     }
   }
 
   // 2. Fallback to standard Jobs API download
-  const url = getTapisApiUrl(`/v3/jobs/${jobUuid}/output/download/${filename}`);
+  const url = getTapisApiUrl(`/v3/jobs/${jobUuid}/output/download/${filename}${isDir ? '?compress=true&format=zip' : ''}`);
   const resp = await fetch(url, {
     method: 'GET',
     headers: { 'X-Tapis-Token': token.trim() },
@@ -299,7 +315,7 @@ export async function downloadJobArtifact(
     throw new Error(`Artifact ${filename} not found in job output directory.`);
   }
 
-  await saveResponseAsFile(resp, filename.split('/').pop() || filename);
+  await saveResponseAsFile(resp, saveAs, onProgress);
 }
 
 /**

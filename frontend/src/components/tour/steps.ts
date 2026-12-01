@@ -52,6 +52,7 @@ export const PAGE_TOURS: Record<string, TourStep[]> = {
   ],
   courses: [
     { target: 'courses-list', title: 'Finished courses', body: 'Every course run and revision that finished. Pick one to see its files.' },
+    { target: 'student-packs', title: 'Student packs', body: 'One zip per week that students can unzip and run. The teacher pack also has the solution.' },
     { target: 'courses-files', title: 'Course files', body: 'Preview and download the lessons, slides and code the run made.' },
   ],
   files: [

@@ -126,10 +126,11 @@ def arbitrate(client, model_name: str, problem_formulation: Any, unit_test: str,
 def verify_with_self_healing(client, code_client, model_name: str, module: Any, problem_formulation: Any,
                              qa_prompt: str, exercise_prompt: str, unit_test: str, solution_code: str,
                              artifact_source_dirs: List[str], trace: GenerationTrace, fixture_note: str = "",
-                             arbiter_model: Optional[str] = None):
+                             arbiter_model: Optional[str] = None, accessed: Optional[List[str]] = None):
     """Sandbox verification with the escalation ladder above; `model_name` writes the repairs and
     `arbiter_model` (default: the same model) rules on failures that survive one.
-    Returns (success, log, failures, escalations, unit_test, solution_code); raises ContractRevisionNeeded."""
+    Returns (success, log, failures, escalations, unit_test, solution_code); raises ContractRevisionNeeded.
+    A list passed as `accessed` holds the fixture paths the last sandbox run read (for the student pack)."""
     contract = contract_names(problem_formulation)
     fixture_paths = [
         os.path.join(d, name)
@@ -182,7 +183,11 @@ def verify_with_self_healing(client, code_client, model_name: str, module: Any, 
 
     def run_once(heal_round: int):
         start = now_iso()
-        success, log = run_in_sandbox(solution_code, unit_test, module_id=module.id, artifact_sources=artifact_source_dirs)
+        run_accessed: List[str] = []
+        success, log = run_in_sandbox(solution_code, unit_test, module_id=module.id, artifact_sources=artifact_source_dirs,
+                                      **({"accessed": run_accessed} if accessed is not None else {}))
+        if accessed is not None:
+            accessed[:] = run_accessed
         failures = [] if success else attribute_failures(log, contract, unit_test, solution_code)
         run = trace.add_activity("sandbox_run", "sandbox", start=start, round=heal_round, verified=success)
         for entity in [trace.latest["solution"], trace.latest["unit_test"], *fixtures]:

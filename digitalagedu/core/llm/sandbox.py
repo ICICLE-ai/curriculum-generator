@@ -1,5 +1,6 @@
 import sys
 import os
+import json
 import tempfile
 import subprocess
 import re
@@ -27,7 +28,37 @@ SECRET_ENV_VARS = {"NRP_LLM_API", "TAPIS_REFRESH_TOKEN", "TAPIS_JWT", "TAPIS_TOK
 # Runs every test in test_runner.py separately, so one failure no longer hides the rest. Output is unittest's
 # "ERROR: test_x" / "FAIL: test_x" blocks, which generation_trace.attribute_failures parses per test.
 # Module-level code (imports, top-level asserts) runs on import; a failure there is a whole-script error.
-_HARNESS = '''import inspect, sys, unittest
+_HARNESS = '''import atexit, inspect, json, os, sys, unittest
+
+# Records the fixture files and folders the code reads, for student packs (student_pack.py): relative to the sandbox
+# folder, as seen there (a symlink is not resolved). Harness files and anything outside the folder are not fixtures.
+_root = os.path.abspath(os.getcwd())
+_own = {"solution.py", "test_runner.py", "_harness.py", "_accessed.json"}
+_seen = set()
+
+
+def _audit(event, args):
+    try:
+        if event == "open" and not (isinstance(args[1], str) and set(args[1]) & set("wax+")):
+            path = args[0]
+        elif event in ("os.listdir", "os.scandir"):
+            path = args[0]
+        else:
+            return
+        path = os.path.abspath(os.fsdecode(os.fspath(path)))
+        if os.path.normcase(path)[:len(_root) + 1] != os.path.normcase(_root) + os.sep:
+            return  # the sandbox root itself is listed by every import
+        rel = path[len(_root) + 1:].replace(os.sep, "/")
+        # an import also opens the module files: the harness's, and the alias *_solution.py
+        if rel in _own or "__pycache__" in rel.split("/") or ("/" not in rel and rel.endswith("_solution.py")):
+            return
+        _seen.add(rel)
+    except Exception:
+        pass
+
+
+sys.addaudithook(_audit)
+atexit.register(lambda: open(os.path.join(_root, "_accessed.json"), "w").write(json.dumps(sorted(_seen))))
 import test_runner
 
 
@@ -158,35 +189,43 @@ def describe_sandbox_fixtures(src: str) -> str:
     return "\n".join(lines)
 
 
+def _build_layout(temp_dir: str, artifact_sources: list = None):
+    """The fixtures a run sees: each source's top-level files copied, its subfolders linked (also under its own
+    relative path, which Phase 1 CSVs use), and the job's models/ linked."""
+    import shutil
+    # Copy any provided artifact source files/directories into temp_dir
+    if artifact_sources:
+        for src in artifact_sources:
+            if src and os.path.exists(src):
+                if os.path.isdir(src):
+                    _mirror_dir(src, temp_dir)  # e.g. results.csv + images/dataset_sample/<class>/
+                    # Phase 1 CSVs store paths relative to the run's cwd (./outputs/<run>/images/...)
+                    if not os.path.isabs(src):
+                        _mirror_dir(src, os.path.join(temp_dir, os.path.normpath(src)))
+                elif os.path.isfile(src):
+                    shutil.copy2(src, os.path.join(temp_dir, os.path.basename(src)))
+    if os.path.isdir(SANDBOX_MODEL_DIR):
+        _link_dir(SANDBOX_MODEL_DIR, os.path.join(temp_dir, SANDBOX_MODEL_DIR))  # links, not copies: checkpoints are 100s of MB
+
+
 def run_in_sandbox(
     solution_code: str, 
     unit_test_code: str, 
     module_id: str = None, 
     artifact_sources: list = None,
-    timeout: int = 120
+    timeout: int = 120,
+    accessed: list = None,
 ) -> tuple[bool, str]:
     """
     Executes generated solution code and unit test code inside an isolated subprocess sandbox.
-    Returns (success: bool, execution_log: str).
+    Returns (success: bool, execution_log: str). A list passed as `accessed` is extended with the fixture files and
+    folders the run opened or listed, as paths relative to the sandbox (what student packs ship).
     """
-    import shutil
     solution_code = clean_code_snippet(solution_code)
     unit_test_code = clean_code_snippet(unit_test_code)
 
     with tempfile.TemporaryDirectory() as temp_dir:
-        # Copy any provided artifact source files/directories into temp_dir
-        if artifact_sources:
-            for src in artifact_sources:
-                if src and os.path.exists(src):
-                    if os.path.isdir(src):
-                        _mirror_dir(src, temp_dir)  # e.g. results.csv + images/dataset_sample/<class>/
-                        # Phase 1 CSVs store paths relative to the run's cwd (./outputs/<run>/images/...)
-                        if not os.path.isabs(src):
-                            _mirror_dir(src, os.path.join(temp_dir, os.path.normpath(src)))
-                    elif os.path.isfile(src):
-                        shutil.copy2(src, os.path.join(temp_dir, os.path.basename(src)))
-        if os.path.isdir(SANDBOX_MODEL_DIR):
-            _link_dir(SANDBOX_MODEL_DIR, os.path.join(temp_dir, SANDBOX_MODEL_DIR))  # links, not copies: checkpoints are 100s of MB
+        _build_layout(temp_dir, artifact_sources)
 
         # 1. Standard solution.py
         sol_path = os.path.join(temp_dir, "solution.py")
@@ -221,34 +260,43 @@ def run_in_sandbox(
         with open(harness_path, "w", encoding="utf-8") as f:
             f.write(_HARNESS)
 
-        # LLM-written code never sees credentials, so it can't print them into logs, traces or outputs
-        env = {k: v for k, v in os.environ.items() if k not in SECRET_ENV_VARS}
-        env["PYTHONPATH"] = temp_dir + os.pathsep + env.get("PYTHONPATH", "")
+        return _run_harness(temp_dir, timeout, accessed)
 
-        try:
-            res = subprocess.run(
-                [sys.executable, harness_path],
-                cwd=temp_dir,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=timeout
-            )
 
-            if res.returncode == 0:
-                return True, res.stdout or "Sandbox Verification Passed"
-            else:
-                err_log = (res.stderr or res.stdout or "Process returned non-zero exit status").strip()
-                return False, err_log
+def _run_harness(temp_dir: str, timeout: int, accessed: list = None) -> tuple[bool, str]:
+    """Runs _harness.py (with test_runner.py) in a prepared sandbox folder; (success, log). Extends `accessed`, when
+    given, with the fixture paths the run opened or listed."""
+    # LLM-written code never sees credentials, so it can't print them into logs, traces or outputs
+    env = {k: v for k, v in os.environ.items() if k not in SECRET_ENV_VARS}
+    env["PYTHONPATH"] = temp_dir + os.pathsep + env.get("PYTHONPATH", "")
 
-        except subprocess.TimeoutExpired as e:
-            partial = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
-            running = re.findall(r"^RUNNING (\S+)", partial, re.MULTILINE)
-            if not running:
-                return False, f"Execution timed out after {timeout} seconds"
-            # Keeps the failures of the tests before the one that hung: dropping them hid a NameError for 3 rounds
-            earlier = re.sub(r"^RUNNING \S+\n", "", partial, flags=re.MULTILINE)
-            return False, (f"{earlier}ERROR: {running[-1]}\n{'-' * 70}\n"
-                           f"Execution timed out after {timeout} seconds in {running[-1]}\n")
-        except Exception as e:
-            return False, f"Sandbox Execution Error: {str(e)}"
+    try:
+        res = subprocess.run(
+            [sys.executable, os.path.join(temp_dir, "_harness.py")],
+            cwd=temp_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout
+        )
+        if accessed is not None and os.path.isfile(os.path.join(temp_dir, "_accessed.json")):
+            with open(os.path.join(temp_dir, "_accessed.json"), encoding="utf-8") as f:
+                accessed.extend(json.load(f))
+
+        if res.returncode == 0:
+            return True, res.stdout or "Sandbox Verification Passed"
+        else:
+            err_log = (res.stderr or res.stdout or "Process returned non-zero exit status").strip()
+            return False, err_log
+
+    except subprocess.TimeoutExpired as e:
+        partial = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+        running = re.findall(r"^RUNNING (\S+)", partial, re.MULTILINE)
+        if not running:
+            return False, f"Execution timed out after {timeout} seconds"
+        # Keeps the failures of the tests before the one that hung: dropping them hid a NameError for 3 rounds
+        earlier = re.sub(r"^RUNNING \S+\n", "", partial, flags=re.MULTILINE)
+        return False, (f"{earlier}ERROR: {running[-1]}\n{'-' * 70}\n"
+                       f"Execution timed out after {timeout} seconds in {running[-1]}\n")
+    except Exception as e:
+        return False, f"Sandbox Execution Error: {str(e)}"
