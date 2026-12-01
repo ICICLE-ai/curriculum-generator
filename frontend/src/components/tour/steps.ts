@@ -6,11 +6,15 @@ export const MAIN_TOUR: TourStep[] = [
   { tab: 'welcome', title: 'Welcome to Smart Curriculum Designer', body: 'Build a multi-week AI lab course around your own images, run it on the supercomputer, and get lesson plans, notebooks and results back. This quick tour shows you around.' },
   { tab: 'welcome', target: 'nav', title: 'Every page lives here', body: 'Use this sidebar to move between pages. Nothing you do is lost when you switch.' },
   { tab: 'welcome', target: 'nav-assistant', click: true, title: 'Meet the Assistant', body: 'The Assistant can build and launch a whole course with you, just by chatting. Click Assistant.' },
-  { tab: 'assistant', target: 'assistant-input', title: 'Describe your class', body: 'Type what you teach and who your students are, in your own words. The Assistant asks about anything it still needs, and nothing runs until you press a button on one of its cards.' },
+  { tab: 'assistant', target: 'assistant-input', title: 'Describe your class', body: 'Type what you teach and who your students are, in your own words. The Assistant asks about anything it still needs, can split a week into several shorter modules, and runs nothing until you press a button on one of its cards.' },
   { tab: 'assistant', target: 'nav-config', click: true, title: 'Prefer forms?', body: 'You can also set everything up yourself. Click Curriculum Config.' },
   { tab: 'config', target: 'config-sections', title: 'Your course, in parts', body: 'Each tab here is one part of the course: the data, the syllabus, the weekly modules and the lab settings.' },
   { tab: 'config', target: 'page-helper', title: 'Help on every page', body: 'Stuck? This helper sees the page you are on, answers questions about it and can fill in fields for you. It never launches runs.' },
-  { tab: 'config', target: 'nav-monitor', title: 'Follow your runs', body: 'Runs you launch show up in Live Monitor, with their progress and results to download.' },
+  { tab: 'config', target: 'nav-submit', click: true, title: 'Launch a run', body: 'When a course is ready, you launch it from Submit Job. Click Submit Job.' },
+  { tab: 'submit', target: 'job-cluster', title: 'Pick a saved course', body: 'Browse opens the courses you saved from Curriculum Config, newest first. Pick one, then press Submit Run.' },
+  { tab: 'submit', target: 'nav-monitor', title: 'Follow your runs', body: 'Runs you launch show up in Live Monitor, with their progress. Once the lessons are written, each run also gets an automatic lesson review.' },
+  { tab: 'submit', target: 'nav-courses', click: true, title: 'Your finished courses', body: 'Finished courses and their revisions are collected in one place. Click Courses.' },
+  { tab: 'courses', target: 'courses-list', title: 'Courses and reviews', body: 'Each finished course, where it came from, and how its lesson review is going. Pick one to browse and download its slides, notebooks and code.' },
   { target: 'theme-toggle', title: 'Light or dark', body: 'Switch between a light and a dark look any time.' },
   { title: "You're all set", body: 'Each page also has a short tour of its own: look for "Tour this page" at the top. You can replay this tour from the button at the bottom of the sidebar.' },
 ];
@@ -45,6 +49,10 @@ export const PAGE_TOURS: Record<string, TourStep[]> = {
     { target: 'pipeline-progress', title: 'Progress', body: 'Each stage of the run and each week of the course. Click a stage for details.' },
     { target: 'stage-diagnostics', title: 'What happened', body: 'Details for the selected stage, including why it failed if it did.' },
     { target: 'job-artifacts', title: 'Results', body: 'Download what the run produced. To run the course weeks again, use the rerun button at the top of the page once a run has ended.' },
+  ],
+  courses: [
+    { target: 'courses-list', title: 'Finished courses', body: 'Every course run and revision that finished. Pick one to see its files.' },
+    { target: 'courses-files', title: 'Course files', body: 'Preview and download the lessons, slides and code the run made.' },
   ],
   files: [
     { target: 'files-places', title: 'Places', body: 'Your datasets, configuration files and run results, each in its own folder.' },

@@ -125,7 +125,7 @@ export interface ChatMessage {
 export interface TrackedRun {
   jobUuid: string;
   name: string;
-  kind: 'phase1' | 'phase2' | 'rerun' | 'revision' | 'dataset';
+  kind: 'phase1' | 'phase2' | 'rerun' | 'eval' | 'revision' | 'dataset';
   /** Date.now() when the app started tracking it; absent on runs saved before this field existed */
   startedAt?: number;
   /** dataset runs: the cluster path the prepared dataset lands in */

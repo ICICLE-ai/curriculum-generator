@@ -380,6 +380,9 @@ export function useCurriculumAgent(): CurriculumAgent {
             if (hadStatus) post({ role: 'assistant', text: `${run.name} is now: ${statusLabel(status)}.` });
             if (run.kind === 'dataset') {
               if (status === 'FINISHED' || status === 'FAILED') await finishDataset(token, run, status === 'FINISHED');
+            } else if (run.kind === 'eval') {
+              if (status === 'FINISHED') post({ role: 'assistant', text: 'The lesson review is done.', card: { kind: 'findings', jobUuid: run.jobUuid } });
+              else if (isTerminal(status)) post({ role: 'assistant', text: `The lesson review did not finish (${statusLabel(status)}). The lessons themselves are fine.` });
             } else if (run.kind !== 'phase1' && status === 'FAILED') {
               const failures = await jobFailures(token, run.jobUuid);
               post({ role: 'assistant', text: `${run.name} had problems.`, card: { kind: 'failure', jobUuid: run.jobUuid, failures } });
@@ -387,6 +390,20 @@ export function useCurriculumAgent(): CurriculumAgent {
               post({ role: 'assistant', text: `${run.name} is done.`, card: { kind: 'revision_result', jobUuid: run.jobUuid } });
             } else if (run.kind !== 'phase1' && status === 'FINISHED') {
               post({ role: 'assistant', text: `${run.name} is done. Your files are ready.`, card: { kind: 'artifacts', jobUuid: run.jobUuid } });
+            }
+          }
+          // Every Phase 2 job submits its lesson review job just before it ends, failed weeks or not
+          if ((run.kind === 'phase2' || run.kind === 'rerun') && !isTerminal(run.lastStatus)) {
+            const now = ref.current.runs.find((r) => r.jobUuid === run.jobUuid)?.lastStatus;
+            if (now === 'FINISHED' || now === 'FAILED') {
+              const review = (await fetchUserJobs(token, 50)).find((j) => {
+                const n = parseJobJson(j.notes);
+                return n.parent_job === run.jobUuid && n.task === 'evaluate';
+              });
+              if (review) {
+                track({ jobUuid: review.uuid, name: review.name, kind: 'eval', parentUuid: run.jobUuid, lastStatus: review.status });
+                post({ role: 'assistant', text: 'The lessons are being reviewed now. I will show the findings when the review is done.' });
+              }
             }
           }
           const latest = ref.current.runs.find((r) => r.jobUuid === run.jobUuid);

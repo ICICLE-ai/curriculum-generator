@@ -2,6 +2,7 @@ import os
 import sys
 import json
 import logging
+import threading
 import traceback
 from typing import Dict, Any, List, Optional, Tuple
 
@@ -12,6 +13,28 @@ from digitalagedu.core.llm.visuals import visual_kit
 from digitalagedu.core.llm.presentation_prompts import SUBPROCESS_TIMEOUT_SECONDS
 
 logger = logging.getLogger(__name__)
+
+# Slide code runs on process-wide state (pyplot, visual_kit.output_dir, ASSET_SEARCH_DIRS, redirected stdout), so
+# decks built on parallel threads take turns running code; re-entrant because edits and restores run snippets.
+# Model calls never hold it: running a slide takes seconds, the calls minutes.
+EXEC_LOCK = threading.RLock()
+
+
+class _ThreadCapture:
+    """sys.stdout/stderr while slide code runs: the running thread's writes go to `buf`, other threads' (the parallel
+    slides' LLM log lines) to the real stream; redirect_stdout alone is process-wide and swallowed them."""
+
+    def __init__(self, real, buf):
+        self.real, self.buf, self.owner = real, buf, threading.get_ident()
+
+    def write(self, text):
+        return (self.buf if threading.get_ident() == self.owner else self.real).write(text)
+
+    def flush(self):
+        self.real.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
 
 
 def _first_image(folder: Optional[str]) -> Optional[str]:
@@ -96,9 +119,13 @@ class SlideDeckRepl:
         telemetry: Dict[str, Any],
         solution_code: str,
         temp_dir: Optional[str] = None,
-        artifacts: Optional[Dict[str, str]] = None
+        artifacts: Optional[Dict[str, str]] = None,
+        asset_subdir: str = ""
     ):
         self.output_path = output_path
+        self.asset_subdir = asset_subdir  # parallel slide builds save charts in their own folder, so names cannot clash
+        self.shots_taken = 0  # review screenshots of this deck, for numbering them
+        self.kept_slide: Dict[str, Any] = {}  # code steps and scope of the slide the builder last kept
         self.telemetry = telemetry
         self.solution_code = solution_code
         self.history: List[str] = []
@@ -112,11 +139,9 @@ class SlideDeckRepl:
         self.prs.slide_width = Inches(slide_kit.SLIDE_WIDTH_INCHES)
         self.prs.slide_height = Inches(slide_kit.SLIDE_HEIGHT_INCHES)
 
-        assets_dir = os.path.join(os.path.dirname(os.path.abspath(output_path)), "presentation_assets")
+        assets_dir = os.path.join(os.path.dirname(os.path.abspath(output_path)), "presentation_assets", asset_subdir)
         os.makedirs(assets_dir, exist_ok=True)
-        visual_kit.output_dir = assets_dir
-        from digitalagedu.core.llm.slide_kit import media as slide_media
-        slide_media.ASSET_SEARCH_DIRS[:] = [assets_dir]  # pairs with safe_plt_savefig's redirect below
+        self.assets_dir = assets_dir
 
         # Wrap prs.save so any unqualified filename or call targets self.output_path
         orig_prs_save = self.prs.save
@@ -154,15 +179,17 @@ class SlideDeckRepl:
         import matplotlib.pyplot as plt
         import numpy as np
 
-        # Wrap plt.savefig so any unqualified filename writes into assets_dir
-        orig_plt_savefig = plt.savefig
+        # Wrap plt.savefig so any unqualified filename writes into assets_dir; decks share pyplot, so each
+        # deck's wrapper (around the real savefig, never another wrapper) is installed while its code runs
+        orig_plt_savefig = getattr(plt.savefig, "orig", plt.savefig)
         def safe_plt_savefig(fname, *args, **kwargs):
             if isinstance(fname, str) and not os.path.isabs(fname):
                 fname = os.path.join(assets_dir, fname)
             if isinstance(fname, str):
                 os.makedirs(os.path.dirname(fname) or ".", exist_ok=True)
             return orig_plt_savefig(fname, *args, **kwargs)
-        plt.savefig = safe_plt_savefig
+        safe_plt_savefig.orig = orig_plt_savefig
+        self._plt, self._safe_savefig = plt, safe_plt_savefig
 
         # Register in sys.modules so 'import slide_kit' and 'import visual_kit' work directly
         sys.modules["slide_kit"] = slide_kit
@@ -191,6 +218,15 @@ class SlideDeckRepl:
             "visual_assets": self.visual_assets,
             "slides": [],
         }
+        with EXEC_LOCK:
+            self._bind_globals()
+
+    def _bind_globals(self) -> None:
+        """Points the process-wide asset settings at this deck; call while holding EXEC_LOCK."""
+        from digitalagedu.core.llm.slide_kit import media as slide_media
+        visual_kit.output_dir = self.assets_dir
+        slide_media.ASSET_SEARCH_DIRS[:] = [self.assets_dir]  # pairs with safe_plt_savefig's redirect
+        self._plt.savefig = self._safe_savefig
 
     def get_deck_summary(self) -> str:
         """Returns a concise summary of existing slides in the deck to prevent duplication."""
@@ -225,13 +261,24 @@ class SlideDeckRepl:
     def restore_slide(self, steps: List[str]) -> None:
         """Rebuilds the deck's last slide by running the code that built it and then each kept edit, in order.
         Slide code only reads the run's data, so replaying it gives back the same slide."""
-        self._drop_slides_from(len(self.prs.slides) - 1)
-        for i, code in enumerate(steps):
-            ok, message = self.execute_snippet(code, auto_build=i == 0)
-            if not ok:
-                raise RuntimeError(f"Could not rebuild the slide from its code (step {i + 1}): {message}")
+        with EXEC_LOCK:
+            self._drop_slides_from(len(self.prs.slides) - 1)
+            self.add_slide_from(steps)
+
+    def add_slide_from(self, steps: List[str]) -> None:
+        """Appends a slide by running the code that built it and then each kept edit, in order."""
+        with EXEC_LOCK:
+            for i, code in enumerate(steps):
+                ok, message = self.execute_snippet(code, auto_build=i == 0)
+                if not ok:
+                    raise RuntimeError(f"Could not rebuild the slide from its code (step {i + 1}): {message}")
 
     def execute_snippet(self, code_snippet: str, auto_build: bool = True) -> Tuple[bool, str]:
+        with EXEC_LOCK:
+            self._bind_globals()
+            return self._run_snippet(code_snippet, auto_build)
+
+    def _run_snippet(self, code_snippet: str, auto_build: bool) -> Tuple[bool, str]:
         """
         Executes a Python code chunk within the persistent presentation scope.
         Returns (success: bool, output_or_error_message: str). With auto_build, code that only defines a slide
@@ -250,7 +297,7 @@ class SlideDeckRepl:
 
         slides_before = len(self.prs.slides)
         try:
-            with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+            with redirect_stdout(_ThreadCapture(sys.stdout, stdout_buf)), redirect_stderr(_ThreadCapture(sys.stderr, stderr_buf)):
                 exec(cleaned, self.scope)
 
                 # Auto-call defined slide generator function if slides were not added

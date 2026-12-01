@@ -1,6 +1,6 @@
 // Self-check for the revision plan builder: node --experimental-strip-types src/utils/assistant/revision.check.ts
 import assert from 'node:assert/strict';
-import { buildRevisionPlan, rippleWarning, type Finding } from './revision.ts';
+import { buildRevisionPlan, reviewJob, rippleWarning, type Finding } from './revision.ts';
 
 const f = (id: string, week: number, module_id: string, target: Finding['target'], fix = `fix ${id}`): Finding => ({ id, week, module_id, plain_text: 'x', suggested_fix: fix, target, source: 's' });
 const findings = [f('w02-f1', 2, 'a', 'slides'), f('w02-f2', 2, 'a', 'starter'), f('w02-f3', 2, 'a', 'not_editable'), f('w03-f1', 3, 'b', 'overview')];
@@ -28,4 +28,15 @@ assert.equal(
   rippleWarning(2, [3, 4]),
   "Weeks 3-4 were written assuming students saw this week's original lesson. They won't be changed. Check they still make sense after this edit."
 );
+// the lesson review lives in the Phase 2 job's newest eval child, else in the job itself
+{
+  const jobs = [
+    { uuid: 'e2', status: 'RUNNING', notes: { parent_job: 'p2', task: 'evaluate' } },
+    { uuid: 'e1', status: 'FINISHED', notes: { parent_job: 'p2', task: 'evaluate' } },
+    { uuid: 'r1', status: 'FINISHED', notes: { parent_job: 'p2', rerun: 'phase3' } },
+  ];
+  assert.deepEqual(reviewJob('p2', { auto_phase2: true }, jobs), { uuid: 'e2', status: 'RUNNING' });
+  assert.deepEqual(reviewJob('e1', { task: 'evaluate', parent_job: 'p2' }, jobs), { uuid: 'e1' });
+  assert.deepEqual(reviewJob('old', {}, jobs), { uuid: 'old' });
+}
 console.log('revision.check OK');

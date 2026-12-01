@@ -271,7 +271,11 @@ export const MonitorPage: React.FC<MonitorPageProps> = ({ initialJobId, onOpenFi
       >
         {rerunOf.parent_job && (
           <p className="muted" style={{ marginTop: 'var(--space-2)' }}>
-            {rerunOf.auto_phase2
+            {rerunOf.task === 'evaluate'
+              ? 'Lesson review of '
+              : rerunOf.rerun === 'phase3'
+              ? 'Revision of '
+              : rerunOf.auto_phase2
               ? 'Phase 2 CPU job (auto-submitted) for '
               : `Phase 2 rerun (${rerunOf.weeks === 'all' ? 'all weeks' : 'failed weeks'}, ${(rerunOf.queue || 'cpu').toUpperCase()}) of `}
             <button
@@ -290,7 +294,7 @@ export const MonitorPage: React.FC<MonitorPageProps> = ({ initialJobId, onOpenFi
         )}
         {childJobs.length > 0 && (
           <p className="muted" style={{ marginTop: 'var(--space-2)' }}>
-            Phase 2 CPU {childJobs.length === 1 ? 'job' : 'jobs'}:{' '}
+            Follow-up {childJobs.length === 1 ? 'job' : 'jobs'}:{' '}
             {childJobs.map((child, idx) => (
               <React.Fragment key={child.uuid}>
                 {idx > 0 && ', '}

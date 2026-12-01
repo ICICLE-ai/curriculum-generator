@@ -124,3 +124,34 @@ def test_submit_phase2_cpu_job_updates_progress_json(monkeypatch, tmp_path):
         "queue": "tapisShared",
     }
     assert "child-p2-uuid" in updated["stages"][0]["details"]
+
+
+def test_build_eval_cpu_payload_scores_the_phase2_job_from_a_config_copy():
+    p2 = {**PARENT_JOB, "uuid": "job-p2-uuid", "name": "curriculum-run-1234-p2", "execSystemExecDir": "/jobs/job-p2-uuid"}
+    payload = tapis_handoff.build_eval_cpu_payload(parent=p2, root_dir="/scratch/", refresh_token="refresh-tok")
+    assert payload["name"] == "curriculum-run-1234-p2-eval"
+    assert payload["execSystemLogicalQueue"] == "tapisShared"
+    assert {"name": "gpu-request", "arg": "--gpus=1", "include": False} in payload["parameterSet"]["schedulerOptions"]
+    # the copy in the Phase 2 job folder, not the user's file
+    assert payload["parameterSet"]["appArgs"] == [{"name": "config_file", "arg": "/scratch/jobs/job-p2-uuid/eval_config.yaml"}]
+    env = {e["key"]: e["value"] for e in payload["parameterSet"]["envVariables"]}
+    assert env == {
+        "EVAL_FROM_DIR": "/scratch/jobs/job-p2-uuid",
+        "EVAL_SCRIPT": "evaluate_curriculum",
+        "EVAL_ARGS": "--budget-minutes 300 --repeat 2",
+        "TAPIS_REFRESH_TOKEN": "refresh-tok",
+    }
+    assert payload["notes"] == {"parent_job": "job-p2-uuid", "parent_name": "curriculum-run-1234-p2",
+                                "task": "evaluate", "auto_eval": True, "queue": "cpu"}
+
+
+def test_submit_eval_cpu_job_copies_the_config_then_submits(monkeypatch, tmp_path):
+    cfg = tmp_path / "cfg.yaml"
+    cfg.write_text("execution: {}\n", encoding="utf-8")
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    seen = {}
+    monkeypatch.setattr(tapis_handoff, "submit_phase2_cpu_job", lambda **kw: seen.update(kw) or {"uuid": "e"})
+    tapis_handoff.submit_eval_cpu_job(str(cfg), job_dir=str(job_dir))
+    assert (job_dir / "eval_config.yaml").read_text(encoding="utf-8") == "execution: {}\n"
+    assert seen["build"] is tapis_handoff.build_eval_cpu_payload

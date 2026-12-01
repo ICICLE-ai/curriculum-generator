@@ -98,7 +98,6 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
   const [imageSize, setImageSize] = useState<number>(518);
   const [maxSamples, setMaxSamples] = useState<number | null>(null);
   const [seed, setSeed] = useState<number>(6767);
-  const [pedagogyEval, setPedagogyEval] = useState<boolean>(true);
 
   // 4. Syllabus & Lessons
   const [subject, setSubject] = useState<string>(initialPreset.subject);
@@ -297,7 +296,6 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
       maxSamples,
       seed,
       llmModels: DEFAULT_LLM_MODELS,
-      pedagogyEval,
       subject,
       targetLevel,
       modules,
@@ -320,7 +318,6 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
     imageSize,
     maxSamples,
     seed,
-    pedagogyEval,
     subject,
     targetLevel,
     modules,
@@ -349,7 +346,6 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
     segmentationActive: { type: 'boolean', set: setSegmentationActive },
     segmentationPrompt: { type: 'string', maxLength: 500, description: 'What to outline in each image', set: setSegmentationPrompt },
     xaiActive: { type: 'boolean', description: 'Attention and Grad-CAM heatmaps', set: setXaiActive },
-    pedagogyEval: { type: 'boolean', description: 'Score the generated lessons after the run', set: setPedagogyEval },
     batchSize: { type: 'integer', minimum: 1, maximum: 256, set: setBatchSize },
     seed: { type: 'integer', minimum: 0, maximum: 2147483647, set: setSeed },
   });
@@ -499,8 +495,6 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
           {activeSection === 'execution' && (
             <div className="card">
               <LabExecutionSection
-                pedagogyEval={pedagogyEval}
-                onChangePedagogyEval={setPedagogyEval}
                 batchSize={batchSize}
                 onChangeBatchSize={setBatchSize}
                 imageSize={imageSize}

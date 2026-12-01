@@ -1,16 +1,19 @@
 """
-Compute-node Phase 2 CPU handoff for Tapis batch jobs.
+Compute-node CPU handoffs for Tapis batch jobs.
 
-After Phase 1 completes on a GPU node (tapisGPUshared), this module uses the job's
-TAPIS_REFRESH_TOKEN to query the parent job's metadata and submit a follow-up CPU
-job (tapisShared) running Phase 2 on the staged Phase 1 outputs, releasing the GPU
-node immediately.
+- After Phase 1 completes on a GPU node (tapisGPUshared), submit a follow-up CPU job (tapisShared) running Phase 2 on
+  the staged Phase 1 outputs, releasing the GPU node immediately.
+- After Phase 2 (`--task eval`), submit a CPU job that scores the finished weeks (scripts/evaluate_curriculum.py), so
+  the evaluation gets its own time budget instead of what is left of the Phase 2 job.
+
+Both use the job's TAPIS_REFRESH_TOKEN to read the parent job and submit the child.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import shutil
 import sys
 import urllib.error
 import urllib.request
@@ -20,6 +23,11 @@ from digitalagedu.core.llm.rag.qdrant_client import DEFAULT_TAPIS_BASE_URL, exch
 
 CPU_QUEUE = "tapisShared"
 CPU_MAX_MINUTES = 800
+EVAL_BUDGET_MINUTES = 300  # stop starting new weeks after this; the job's limit is still CPU_MAX_MINUTES
+EVAL_REPEAT = 2  # judge and simulated-learner runs per week
+# The eval job reads the config from this copy in the Phase 2 job folder: the user's own file may be edited or
+# deleted by the time the job starts, and a changed file fails the rerun's config hash check
+EVAL_CONFIG_COPY = "eval_config.yaml"
 
 
 def detect_current_job_uuid(cwd: Optional[str] = None) -> Optional[str]:
@@ -45,13 +53,15 @@ def _parse_parameter_set(raw: Any) -> Dict[str, Any]:
     return json.loads(str(raw))
 
 
-def build_phase2_cpu_payload(
-    parent: Dict[str, Any],
-    root_dir: str,
-    refresh_token: str,
-    nrp_api_key: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Builds a Tapis CPU job submission payload mirroring `parent` with GPU flags excluded."""
+def _job_dir(parent: Dict[str, Any], root_dir: str) -> str:
+    """The parent job's directory as an absolute path on the execution system."""
+    exec_dir = str(parent.get("execSystemExecDir") or f"/jobs/{parent['uuid']}").lstrip("/")
+    return f"{root_dir.rstrip('/')}/{exec_dir}"
+
+
+def _cpu_payload(parent: Dict[str, Any], *, suffix: str, description: str, env: list, notes: Dict[str, Any],
+                 refresh_token: str, nrp_api_key: Optional[str], config_file: Optional[str] = None) -> Dict[str, Any]:
+    """A Tapis CPU job mirroring `parent` (app, allocation, scratch bind) with GPU flags excluded."""
     params = _parse_parameter_set(parent.get("parameterSet"))
 
     def pick(key: str, names: tuple[str, ...]) -> list[Dict[str, Any]]:
@@ -61,23 +71,17 @@ def build_phase2_cpu_payload(
             if o.get("name") in names
         ]
 
-    exec_dir = str(parent.get("execSystemExecDir") or f"/jobs/{parent['uuid']}").lstrip("/")
-    from_dir = f"{root_dir.rstrip('/')}/{exec_dir}"
-
-    env_vars = [
-        {"key": "RERUN_FROM_DIR", "value": from_dir},
-        {"key": "RERUN_WEEKS", "value": "all"},
-        {"key": "TAPIS_REFRESH_TOKEN", "value": refresh_token},
-    ]
+    env_vars = [*env, {"key": "TAPIS_REFRESH_TOKEN", "value": refresh_token}]
     if nrp_api_key and nrp_api_key.strip():
         env_vars.append({"key": "NRP_LLM_API", "value": nrp_api_key.strip()})
 
+    app_args = [{"name": "config_file", "arg": config_file}] if config_file else pick("appArgs", ("config_file",))
     parent_name = parent["name"]
     return {
-        "name": f"{parent_name}-p2",
+        "name": f"{parent_name}-{suffix}",
         "appId": parent["appId"],
         "appVersion": parent.get("appVersion") or "1.0.0",
-        "description": f"Automatic Phase 2 CPU job for {parent_name}",
+        "description": description,
         "execSystemId": parent.get("execSystemId") or "expanse-tapis-static",
         "execSystemLogicalQueue": CPU_QUEUE,
         "nodeCount": parent.get("nodeCount") or 1,
@@ -88,7 +92,7 @@ def build_phase2_cpu_payload(
         "execSystemInputDir": "/jobs/${JobUUID}",
         "execSystemOutputDir": "/jobs/${JobUUID}",
         "parameterSet": {
-            "appArgs": pick("appArgs", ("config_file",)),
+            "appArgs": app_args,
             "schedulerOptions": [
                 *pick("schedulerOptions", ("resource-allocation", "singularity-cache-export")),
                 # Tapis requires `arg` even on an excluded INCLUDE_BY_DEFAULT option
@@ -100,15 +104,50 @@ def build_phase2_cpu_payload(
             ],
             "envVariables": env_vars,
         },
-        "notes": {
-            "parent_job": parent["uuid"],
-            "parent_name": parent_name,
-            "auto_phase2": True,
-            "rerun": "phase2",
-            "weeks": "all",
-            "queue": "cpu",
-        },
+        "notes": {"parent_job": parent["uuid"], "parent_name": parent_name, **notes},
     }
+
+
+def build_phase2_cpu_payload(
+    parent: Dict[str, Any],
+    root_dir: str,
+    refresh_token: str,
+    nrp_api_key: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Builds a Tapis CPU job submission payload mirroring `parent` with GPU flags excluded."""
+    return _cpu_payload(
+        parent,
+        suffix="p2",
+        description=f"Automatic Phase 2 CPU job for {parent['name']}",
+        env=[{"key": "RERUN_FROM_DIR", "value": _job_dir(parent, root_dir)}, {"key": "RERUN_WEEKS", "value": "all"}],
+        notes={"auto_phase2": True, "rerun": "phase2", "weeks": "all", "queue": "cpu"},
+        refresh_token=refresh_token,
+        nrp_api_key=nrp_api_key,
+    )
+
+
+def build_eval_cpu_payload(
+    parent: Dict[str, Any],
+    root_dir: str,
+    refresh_token: str,
+    nrp_api_key: Optional[str] = None,
+) -> Dict[str, Any]:
+    """The lesson evaluation job for a finished Phase 2 job `parent`: copies its weeks and scores them."""
+    job_dir = _job_dir(parent, root_dir)
+    return _cpu_payload(
+        parent,
+        suffix="eval",
+        description=f"Lesson evaluation of {parent['name']}",
+        env=[
+            {"key": "EVAL_FROM_DIR", "value": job_dir},
+            {"key": "EVAL_SCRIPT", "value": "evaluate_curriculum"},
+            {"key": "EVAL_ARGS", "value": f"--budget-minutes {EVAL_BUDGET_MINUTES} --repeat {EVAL_REPEAT}"},
+        ],
+        notes={"task": "evaluate", "auto_eval": True, "queue": "cpu"},
+        refresh_token=refresh_token,
+        nrp_api_key=nrp_api_key,
+        config_file=f"{job_dir}/{EVAL_CONFIG_COPY}",
+    )
 
 
 def _tapis_request(
@@ -170,15 +209,16 @@ def submit_phase2_cpu_job(
     refresh_token: Optional[str] = None,
     base_url: Optional[str] = None,
     progress_output_dir: Optional[str] = None,
+    build=build_phase2_cpu_payload,
 ) -> Dict[str, Any]:
-    """Submits the follow-up Phase 2 CPU job for `job_uuid` and records it in progress.json."""
+    """Submits the follow-up CPU job `build` makes for `job_uuid` (Phase 2 by default) and records it in progress.json."""
     resolved_uuid = job_uuid or detect_current_job_uuid()
     if not resolved_uuid:
-        raise RuntimeError("Cannot auto-submit Phase 2 CPU job: Tapis job UUID not found.")
+        raise RuntimeError("Cannot auto-submit the CPU job: Tapis job UUID not found.")
 
     resolved_refresh = (refresh_token or os.getenv("TAPIS_REFRESH_TOKEN") or "").strip()
     if not resolved_refresh:
-        raise RuntimeError("Cannot auto-submit Phase 2 CPU job: TAPIS_REFRESH_TOKEN is not set.")
+        raise RuntimeError("Cannot auto-submit the CPU job: TAPIS_REFRESH_TOKEN is not set.")
 
     tapis_base = (base_url or os.getenv("TAPIS_BASE_URL") or DEFAULT_TAPIS_BASE_URL).rstrip("/")
     access_token = exchange_tapis_refresh_token(resolved_refresh, tapis_base_url=tapis_base)
@@ -187,15 +227,22 @@ def submit_phase2_cpu_job(
     sys_info = _tapis_request(access_token, f"/v3/systems/{exec_system}?select=rootDir", base_url=tapis_base)
     root_dir = sys_info.get("rootDir") or ""
 
-    payload = build_phase2_cpu_payload(
+    payload = build(
         parent=parent,
         root_dir=root_dir,
         refresh_token=resolved_refresh,
         nrp_api_key=os.getenv("NRP_LLM_API"),
     )
     child = _tapis_request(access_token, "/v3/jobs/submit", body=payload, base_url=tapis_base)
-    _record_handoff_in_progress(progress_output_dir, child)
+    if build is build_phase2_cpu_payload:
+        _record_handoff_in_progress(progress_output_dir, child)
     return child
+
+
+def submit_eval_cpu_job(config_path: str, job_dir: Optional[str] = None, **kwargs) -> Dict[str, Any]:
+    """Copies the config into this (Phase 2) job's folder, where the eval job reads it, then submits the eval job."""
+    shutil.copyfile(config_path, os.path.join(job_dir or os.getcwd(), EVAL_CONFIG_COPY))
+    return submit_phase2_cpu_job(build=build_eval_cpu_payload, **kwargs)
 
 
 def can_handoff() -> bool:
@@ -206,13 +253,22 @@ def can_handoff() -> bool:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Submit follow-up Phase 2 CPU job from a finished Phase 1 Tapis job.")
+    parser = argparse.ArgumentParser(description="Submit the follow-up CPU job: Phase 2 after Phase 1, or the lesson "
+                                                 "evaluation after Phase 2 (--task eval).")
     parser.add_argument("--config", default=None, help="Path to YAML config (to locate output directory for progress.json)")
+    parser.add_argument("--task", choices=("phase2", "eval"), default="phase2")
     parser.add_argument("--check-available", action="store_true", help="Exit 0 if Tapis handoff is available, else 1")
     args = parser.parse_args(argv)
 
     if args.check_available:
         return 0 if can_handoff() else 1
+
+    if args.task == "eval":
+        if not args.config:
+            parser.error("--task eval needs --config")
+        child = submit_eval_cpu_job(args.config)
+        print(f"[HANDOFF] Submitted lesson evaluation CPU job: {child.get('name')} ({child.get('uuid')})")
+        return 0
 
     output_dir = None
     if args.config and os.path.isfile(args.config):

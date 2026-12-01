@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Activity, CircleHelp, FolderOpen, GraduationCap, LayoutDashboard, MessageSquare, Send, SlidersHorizontal } from 'lucide-react';
+import { Activity, BookOpen, CircleHelp, FolderOpen, GraduationCap, LayoutDashboard, MessageSquare, Send, SlidersHorizontal } from 'lucide-react';
 import { LoginPage } from './pages/LoginPage';
 import { WelcomePage } from './pages/WelcomePage';
 import { ConfigPage } from './pages/ConfigPage';
@@ -7,6 +7,7 @@ import { SubmitJobPage } from './pages/SubmitJobPage';
 import { MonitorPage } from './pages/MonitorPage';
 import { AssistantPage } from './pages/AssistantPage';
 import { FilesPage } from './pages/FilesPage';
+import { CoursesPage } from './pages/CoursesPage';
 import { useCurriculumAgent } from './hooks/useCurriculumAgent';
 import { useScreenAssistant } from './hooks/useScreenAssistant';
 import { TERMINAL } from './components/assistant/session';
@@ -19,7 +20,7 @@ import { markTourDone, TOUR_EVENT, tourDone } from './utils/tour';
 import { getStoredToken } from './utils/storage';
 import { parseJwt } from './utils/jwt';
 
-type Tab = 'welcome' | 'config' | 'submit' | 'monitor' | 'assistant' | 'files';
+type Tab = 'welcome' | 'config' | 'submit' | 'monitor' | 'courses' | 'assistant' | 'files';
 
 const NAV: Array<{ tab: Tab; label: string; Icon: typeof Activity }> = [
   { tab: 'welcome', label: 'Overview', Icon: LayoutDashboard },
@@ -27,6 +28,7 @@ const NAV: Array<{ tab: Tab; label: string; Icon: typeof Activity }> = [
   { tab: 'config', label: 'Curriculum Config', Icon: SlidersHorizontal },
   { tab: 'submit', label: 'Submit Job', Icon: Send },
   { tab: 'monitor', label: 'Live Monitor', Icon: Activity },
+  { tab: 'courses', label: 'Courses', Icon: BookOpen },
   { tab: 'files', label: 'Files', Icon: FolderOpen },
 ];
 
@@ -169,6 +171,7 @@ const App: React.FC = () => {
         {activeTab === 'monitor' && (
           <MonitorPage initialJobId={submittedJobId || undefined} onOpenFiles={openFiles} />
         )}
+        {activeTab === 'courses' && <CoursesPage onOpenFiles={openFiles} />}
         {activeTab === 'files' && <FilesPage initialJobUuid={filesJobUuid || undefined} />}
       </main>
       {activeTab !== 'assistant' && (

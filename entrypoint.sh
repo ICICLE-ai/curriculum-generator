@@ -37,6 +37,16 @@ for job_file in tapisjob.sh tapisjob.env; do
     fi
 done
 
+# Lesson evaluation of the weeks a Phase 2 job wrote, as its own CPU job (tapis_handoff --task eval) so it gets its
+# own time budget. Runs after every Phase 2, even one with failed weeks (the finished ones are scored); a failed
+# submit is only reported and never changes the Phase 2 job's result
+submit_eval() {
+    if python -m digitalagedu.core.tapis_handoff --check-available; then
+        python -m digitalagedu.core.tapis_handoff --task eval --config "${CONFIG_FILE}" \
+            || echo "[WARN] Could not submit the lesson evaluation job"
+    fi
+}
+
 # ==============================================================================
 # Local vision-model slide review test (scripts/submit_phase2_rerun.py --task vlm_test): GPU queue, no pipeline;
 # with --vlm-model none only the NRP reviewers run, on the CPU queue.
@@ -86,7 +96,10 @@ if [ -n "${RERUN_FROM_DIR// /}" ]; then
     echo "=================================================="
     echo "PHASE 2 RERUN from ${RERUN_FROM_DIR} (weeks: ${RERUN_WEEKS:-failed})"
     echo "=================================================="
-    python /app/run_pipeline.py "${CONFIG_FILE}" --phase 2 --from-run "${RERUN_FROM_DIR}" --weeks "${RERUN_WEEKS:-failed}"
+    status=0
+    python /app/run_pipeline.py "${CONFIG_FILE}" --phase 2 --from-run "${RERUN_FROM_DIR}" --weeks "${RERUN_WEEKS:-failed}" || status=$?
+    submit_eval
+    [ "$status" -eq 0 ] || exit "$status"
     echo "=================================================="
     echo "Phase 2 Rerun Completed Successfully!"
     echo "=================================================="
@@ -116,7 +129,10 @@ if [ -n "${CONTENT_BANK_DIR// /}" ]; then
     echo "=================================================="
     echo "PHASE 2 CONTENT BANK from ${CONTENT_BANK_DIR}"
     echo "=================================================="
-    python /app/run_pipeline.py "${CONFIG_FILE}" --phase 2 --from-bank "${CONTENT_BANK_DIR}"
+    status=0
+    python /app/run_pipeline.py "${CONFIG_FILE}" --phase 2 --from-bank "${CONTENT_BANK_DIR}" || status=$?
+    submit_eval
+    [ "$status" -eq 0 ] || exit "$status"
     echo "=================================================="
     echo "Phase 2 Content Bank Run Completed Successfully!"
     echo "=================================================="

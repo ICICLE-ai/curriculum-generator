@@ -16,7 +16,9 @@ import type {
  */
 export async function fetchUserJobs(token: string, limit = 50): Promise<TapisJob[]> {
   try {
-    const url = getTapisApiUrl(`/v3/jobs/list?limit=${limit}&orderBy=created(desc)`);
+    // /jobs/list leaves out notes, which link Phase 2, rerun and revision jobs to their parent run
+    const select = 'uuid,name,appId,appVersion,status,created,ended,lastUpdated,execSystemId,archiveSystemId,condition,notes';
+    const url = getTapisApiUrl(`/v3/jobs/search?limit=${limit}&orderBy=created(desc)&select=${select}`);
     const resp = await fetch(url, {
       method: 'GET',
       headers: getTapisHeaders(token),

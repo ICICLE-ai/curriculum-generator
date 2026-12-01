@@ -1,8 +1,6 @@
 import React from 'react';
 
 interface LabExecutionSectionProps {
-  pedagogyEval: boolean;
-  onChangePedagogyEval: (enabled: boolean) => void;
   batchSize: number;
   onChangeBatchSize: (size: number) => void;
   imageSize: number;
@@ -15,8 +13,6 @@ interface LabExecutionSectionProps {
 }
 
 export const LabExecutionSection: React.FC<LabExecutionSectionProps> = ({
-  pedagogyEval,
-  onChangePedagogyEval,
   batchSize,
   onChangeBatchSize,
   imageSize,
@@ -31,29 +27,7 @@ export const LabExecutionSection: React.FC<LabExecutionSectionProps> = ({
     <div className="stack">
       <div>
         <h2 className="card-title">Lab Settings</h2>
-        <p className="card-subtitle">Execution parameters for vision processing and evaluation.</p>
-      </div>
-
-      <div className="tool-card">
-        <div className="row-between card-header-start">
-          <div className="checkbox-row">
-            <input
-              type="checkbox"
-              id="pedagogy_eval"
-              checked={pedagogyEval}
-              onChange={(e) => onChangePedagogyEval(e.target.checked)}
-            />
-            <div>
-              <label htmlFor="pedagogy_eval" className="checkbox-label">
-                Pedagogy Evaluation (pilot)
-              </label>
-              <p className="form-helper">
-                After lessons are built, scores each week (rubric, Bloom alignment, simulated learner) into <code>exercises/evaluation/</code>. Log-only: never modifies the generated materials.
-              </p>
-            </div>
-          </div>
-          {renderHelpBtn('execution.pedagogy_eval')}
-        </div>
+        <p className="card-subtitle">Execution parameters for vision processing.</p>
       </div>
 
       <div className="grid-2">

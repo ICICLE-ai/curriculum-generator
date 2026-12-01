@@ -408,18 +408,6 @@
           "default": null,
           "title": "Parallel Weeks"
         },
-        "pedagogy_eval": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": false,
-          "title": "Pedagogy Eval"
-        },
         "pedagogy_eval_minutes": {
           "anyOf": [
             {
@@ -522,7 +510,7 @@
           "type": "string"
         },
         "slides": {
-          "default": "glm-5",
+          "default": "deepseek-v4-flash",
           "title": "Slides",
           "type": "string"
         },

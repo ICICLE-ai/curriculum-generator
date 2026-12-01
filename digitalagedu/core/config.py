@@ -42,7 +42,10 @@ class LLMModels(BaseModel):
     # sees slide screenshots, so it must accept images (glm-5 does not). gemma, not deepseek: ~2x faster (median 43 vs
     # 86 s) and the same final decision on 82% of 50 slides in the review test (job af5759b7, scripts/vlm_review_test)
     slide_reviewer: str = "gemma"
-    slides: str = "glm-5"  # concept plan + slide code (qwen3-small wrote buggy chart code and ignored length limits)
+    # concept plan + slide code and edits. deepseek streamed ~57 tok/s vs glm-5's 5-12 in run leaf-disease-course-p2
+    # (Dec 1 2026), and glm-5 is capped at 4 requests run-wide. qwen3-small wrote buggy chart code and ignored length
+    # limits. If deepseek's slides are worse, reverting to glm-5 is this one line (dev/plans/slide_speedup_plan.md).
+    slides: str = "deepseek-v4-flash"
     # Pedagogy-eval pilot judge, quiz writer and simulated learner: a third family (neither glm-5 nor deepseek, whose
     # work it scores) that accepts images. shortcut: unverified that NRP serves "kimi" with images; check on HPC first
     judge: str = "kimi"
@@ -69,9 +72,9 @@ class ExecutionModel(BaseModel):
     # for SDSC/Internet2 affiliates; this key ran 6 at once without throttling on 2026-11-03); models not listed are uncapped
     llm_concurrency: Dict[str, int] = Field(default_factory=lambda: {"glm-5": 4})
     parallel_weeks: Optional[int] = None  # weeks built at once after their problem statements; None = the coder's cap
-    # Pedagogy-eval pilot (digitalagedu/core/eval): scores finished weeks into exercises/evaluation/ after Phase 2;
-    # log-only, never changes generation or the run's outcome. The budget stops it from starting new weeks
-    pedagogy_eval: Optional[bool] = False
+    # Lesson evaluation (digitalagedu/core/eval) always scores finished weeks into exercises/evaluation/ after Phase 2;
+    # log-only, never changes generation or the run's outcome. On Tapis it is its own CPU job with
+    # tapis_handoff.EVAL_BUDGET_MINUTES; this budget is for inline (local) runs and revisions, and stops starting new weeks
     pedagogy_eval_minutes: Optional[float] = 60
     # Quality gates between Phase 2 steps (core/llm/gates.py, dev/plans/quality_gates.md): "log" records their
     # findings in each week's log, trace and <module>_gates.json without changing generation; "off" skips them

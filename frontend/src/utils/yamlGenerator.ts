@@ -8,7 +8,7 @@ export const DEFAULT_LLM_MODELS: LlmModels = {
   planner: 'deepseek-v4-flash',
   coder: 'glm-5',
   arbiter: 'deepseek-v4-flash',
-  slides: 'glm-5',
+  slides: 'deepseek-v4-flash',
   slide_reviewer: 'gemma',
   judge: 'kimi',
 };
@@ -30,7 +30,6 @@ export interface ConfigFormData {
   maxSamples?: number | null;
   seed: number;
   llmModels: LlmModels;
-  pedagogyEval?: boolean;
   subject: string;
   targetLevel: string;
   modules: CurriculumModule[];
@@ -60,7 +59,6 @@ export function generateCurriculumYaml(data: ConfigFormData): string {
     maxSamples,
     seed,
     llmModels,
-    pedagogyEval = true,
     subject,
     targetLevel,
     modules,
@@ -145,7 +143,7 @@ execution:
   );
   yaml += `  seed: ${seed}
   use_llm: true
-${pedagogyEval ? '  pedagogy_eval: true\n' : ''}${llmOverrides.length ? '  llm_models:\n' + llmOverrides.map((role) => `    ${role}: "${llmModels[role]}"\n`).join('') : ''}
+${llmOverrides.length ? '  llm_models:\n' + llmOverrides.map((role) => `    ${role}: "${llmModels[role]}"\n`).join('') : ''}
 # ==================
 # Curriculum Config
 # ==================

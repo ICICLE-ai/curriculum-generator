@@ -11,6 +11,7 @@ const CHOICE_WORDS = { accepted: 'Accepted', edited: 'Edited', dismissed: 'Dismi
 export const FindingsCard: React.FC<{ agent: CurriculumAgent; jobUuid: string }> = ({ agent, jobUuid }) => {
   const { token } = useSession();
   const [findings, setFindings] = useState<Finding[] | null>(null);
+  const [reviewUuid, setReviewUuid] = useState(jobUuid); // the eval job, which revisions start from
   const [allWeeks, setAllWeeks] = useState<number[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [choices, setChoices] = useState<Record<string, Choice | undefined>>({});
@@ -25,6 +26,7 @@ export const FindingsCard: React.FC<{ agent: CurriculumAgent; jobUuid: string }>
     loadFindings(token, jobUuid).then(
       (r) => {
         if (r.error) return setLoadError(r.error);
+        setReviewUuid(r.reviewUuid);
         setAllWeeks([...new Set(r.weekNumbers)].sort((a, b) => a - b));
         setFindings(r.findings);
       },
@@ -45,7 +47,7 @@ export const FindingsCard: React.FC<{ agent: CurriculumAgent; jobUuid: string }>
     setSent(true);
     setError(null);
     try {
-      await agent.revise(jobUuid, plan);
+      await agent.revise(reviewUuid, plan);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not submit the revision.');
       setSent(false);

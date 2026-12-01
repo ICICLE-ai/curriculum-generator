@@ -29,10 +29,12 @@ export function useJob(jobUuid: string, everyMs = 0, initialStatus = 'UNKNOWN') 
       try {
         next = (await fetchJobStatus(token, jobUuid)).status || 'UNKNOWN';
         const details = await fetchJobDetails(token, jobUuid);
-        const prog = await fetchJobProgress(token, jobUuid, details);
         if (cancelled) return;
+        // set before the slow progress.json search so the file browser can start listing right away
         setStatus(next);
         setJob(details);
+        const prog = await fetchJobProgress(token, jobUuid, details);
+        if (cancelled) return;
         setProgress(prog);
       } catch (err) {
         console.warn('Assistant job poll failed:', err);

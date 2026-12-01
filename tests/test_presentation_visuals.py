@@ -411,8 +411,16 @@ def test_lesson_plan_deck_follows_the_plan_with_reviews_and_code_only_in_applica
     fabricated = fenced("y = np.random.choice(['Healthy', 'Blight'], size=100)\n" + _SLIDE_CODE)
     accept = SlideReview(acceptable=True)
     mock_client = MagicMock()
-    mock_client.chat.completions.create.side_effect = (
-        [plan, accept, SlideReview(acceptable=False, issues=["Use a larger font for the key idea"])] + [accept] * 9)
+    reviewed = []  # slides are built on parallel threads: slide 2's first review is the one that asks for a fix
+
+    def llm(**kwargs):
+        if kwargs["response_model"] is not SlideReview:
+            return plan
+        label = kwargs["messages"][1]["content"][0]["text"]
+        first_of_two = label.startswith("Slide: 'Slide 2 ") and label not in reviewed
+        reviewed.append(label)
+        return SlideReview(acceptable=False, issues=["Use a larger font for the key idea"]) if first_of_two else accept
+    mock_client.chat.completions.create.side_effect = llm
     code_client = MagicMock()
     # slide 1 fakes data once; slide 2's review fix comes back as an edit to the live slide, not a rebuilt slide
     edit = fenced("slide = prs.slides[-1]\nslide.shapes[1].left = Inches(0.7)")
@@ -431,14 +439,14 @@ def test_lesson_plan_deck_follows_the_plan_with_reviews_and_code_only_in_applica
 
         assert mock_client.chat.completions.create.call_args_list[0].kwargs["model"] == "deepseek-v4-flash"  # the planner model
         execs = [a for a in trace.doc["activity"].values() if a["prov:type"] == "dage:slide_exec"]
-        assert [a["dage:success"] for a in execs] == [False] + [True] * 11
-        assert "fabricates data" in execs[0]["dage:error"]
+        assert sorted(a["dage:success"] for a in execs) == [False] + [True] * 11
+        assert "fabricates data" in next(a for a in execs if not a["dage:success"])["dage:error"]
         reviews = [a for a in trace.doc["activity"].values() if a["prov:type"] == "dage:slide_review"]
-        assert [a["dage:acceptable"] for a in reviews] == [True, False] + [True] * 9
+        assert sorted(a["dage:acceptable"] for a in reviews) == [False] + [True] * 10
         calls = [c.kwargs["messages"] for c in code_client.chat.completions.create.call_args_list]
         slide2 = [m for m in calls if _slide_of(m) == 2]
         assert len(slide2) == 2 and any("Use a larger font for the key idea" in m["content"] for m in slide2[1] if m["role"] == "user")
-        edit_request = slide2[1][-1]["content"]
+        edit_request = [m for m in slide2[1] if m["role"] == "user"][-1]["content"]
         assert "still in the deck" in edit_request and "[1] " in edit_request  # the live slide's shapes, by index
         prompt = lambda n: next(m for m in calls if _slide_of(m) == n)[1]["content"]
         assert "VERIFIED CODE" not in prompt(3) and "REAL RUN DATA" not in prompt(3)  # slide 3: a method slide
@@ -878,8 +886,7 @@ def test_the_best_reviewed_version_is_kept_and_polish_alone_passes(tmp_path, mon
     counts = iter([3, 1, 4, 4])  # blocking issues for the build and each edit
 
     def review(repl, label, focus, trace=None):
-        designer._last_shot = None
-        return ["fix"] * next(counts)
+        return ["fix"] * next(counts), None
 
     monkeypatch.setattr(designer, "_review_slide", review)
     repl = SlideDeckRepl(str(tmp_path / "deck.pptx"), {}, "", str(tmp_path))
@@ -894,7 +901,7 @@ def test_the_best_reviewed_version_is_kept_and_polish_alone_passes(tmp_path, mon
     designer.client.chat.completions.create.return_value = pd.SlideReview(acceptable=False, issues=[], polish=["nicer colours"])
     monkeypatch.setattr(designer, "_screenshot_last_slide", lambda repl, label: str(tmp_path / "shot.png"))
     monkeypatch.setattr(pd, "image_url", lambda path: "data:image/png;base64,")
-    assert designer._review_slide(repl, "Slide 1 ('Test')", "focus") == []
+    assert designer._review_slide(repl, "Slide 1 ('Test')", "focus")[0] == []
 
 
 def test_layout_issues_flags_shapes_stacked_on_a_text_box_text(tmp_path):

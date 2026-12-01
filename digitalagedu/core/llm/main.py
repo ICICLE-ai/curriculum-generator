@@ -281,11 +281,14 @@ def generate_llm_curriculum(
 
 
 def _pedagogy_eval(root_config: Any, output_dir: str, telemetry_dir: Optional[str], client) -> None:
-    """Pilot scoring of the finished weeks (execution.pedagogy_eval). Log-only: it runs after every material is written,
-    writes only to <output_dir>/evaluation/, and any error is printed, never raised, so the run's outcome is unchanged."""
-    execution = root_config.execution
-    if not getattr(execution, "pedagogy_eval", False):
+    """Scoring of the finished weeks, always on. Inside a Tapis job, entrypoint.sh submits it as its own CPU job after
+    Phase 2 (tapis_handoff --task eval), so it is skipped here; elsewhere it runs inline. Log-only: it runs after every
+    material is written, writes only to <output_dir>/evaluation/, and any error is printed, never raised."""
+    from digitalagedu.core.tapis_handoff import can_handoff
+    if can_handoff():
+        print("[Pedagogy Eval] Runs as its own CPU job after this one")
         return
+    execution = root_config.execution
     try:
         from digitalagedu.core.eval.run import evaluate_run
         evaluate_run(output_dir, telemetry_dir, root_config, client, execution.llm_models.judge,

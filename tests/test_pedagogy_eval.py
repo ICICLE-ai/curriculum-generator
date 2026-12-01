@@ -118,15 +118,21 @@ def test_budget_skips_remaining_weeks(tmp_path, monkeypatch):
     assert status == "skipped_budget"
 
 
-def test_hook_is_off_by_default_and_swallows_errors(monkeypatch):
+def test_hook_runs_inline_off_tapis_and_swallows_errors(monkeypatch):
+    from digitalagedu.core import tapis_handoff
+    calls = []
+
     def boom(*a, **k):
+        calls.append(1)
         raise RuntimeError("judge endpoint down")
     monkeypatch.setattr(run, "evaluate_run", boom)
-    execution = SimpleNamespace(pedagogy_eval=False, pedagogy_eval_minutes=60, llm_models=SimpleNamespace(judge="m"))
-    config = SimpleNamespace(execution=execution)
-    main._pedagogy_eval(config, "out", None, None)  # off: never calls evaluate_run
-    execution.pedagogy_eval = True
-    main._pedagogy_eval(config, "out", None, None)  # on: the error is printed, not raised
+    config = SimpleNamespace(execution=SimpleNamespace(pedagogy_eval_minutes=60, llm_models=SimpleNamespace(judge="m")))
+    monkeypatch.setattr(tapis_handoff, "can_handoff", lambda: True)
+    main._pedagogy_eval(config, "out", None, None)  # in a Tapis job: the eval job does it
+    assert calls == []
+    monkeypatch.setattr(tapis_handoff, "can_handoff", lambda: False)
+    main._pedagogy_eval(config, "out", None, None)  # elsewhere: inline, and the error is printed, not raised
+    assert calls == [1]
 
 
 def test_structured_retries_a_reply_cut_off_at_max_tokens():

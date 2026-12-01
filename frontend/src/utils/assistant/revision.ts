@@ -15,6 +15,16 @@ export interface Finding {
   source: string;
 }
 export interface FindingsFile { findings: Finding[] }
+
+type JobRow = { uuid: string; status: string; notes: Record<string, any> };
+/** The job holding a run's lesson review (`jobs` newest first, notes parsed). The review is its own job after Phase 2
+ * (tapis_handoff --task eval), so a Phase 2 job's review is in its newest eval child; an eval job holds its own; runs
+ * from before that evaluated inside Phase 2 and have no child, so they hold their own too. */
+export function reviewJob(uuid: string, ownNotes: Record<string, any>, jobs: JobRow[]): { uuid: string; status?: string } {
+  if (ownNotes.task === 'evaluate') return { uuid };
+  const child = jobs.find((j) => j.notes.parent_job === uuid && j.notes.task === 'evaluate');
+  return child ? { uuid: child.uuid, status: child.status } : { uuid };
+}
 export interface RevisionWeek { week: number; module_id: string; targets: RevisionTarget[]; requests: string[] }
 export interface RevisionPlan { weeks: RevisionWeek[] }
 
