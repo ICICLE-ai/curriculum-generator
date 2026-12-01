@@ -37,6 +37,13 @@ for job_file in tapisjob.sh tapisjob.env; do
     fi
 done
 
+# 1c. Keep the config as it is now in this job's own folder (run_config.yaml, tapis_handoff.RUN_CONFIG_COPY): the
+# follow-up jobs this one submits read the copy, since the user's file may be overwritten while the run takes hours.
+# Only inside a Tapis job (its folder holds tapisjob.sh); `|| true`: a follow-up job's config may be this very copy
+if [ -f tapisjob.sh ]; then
+    cp -f "${CONFIG_FILE}" run_config.yaml 2>/dev/null || true
+fi
+
 # Lesson evaluation of the weeks a Phase 2 job wrote, as its own CPU job (tapis_handoff --task eval) so it gets its
 # own time budget. Runs after every Phase 2, even one with failed weeks (the finished ones are scored); a failed
 # submit is only reported and never changes the Phase 2 job's result

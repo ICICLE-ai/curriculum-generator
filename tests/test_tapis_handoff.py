@@ -72,6 +72,9 @@ def test_build_phase2_cpu_payload_excludes_gpu_and_targets_cpu_queue():
         "TAPIS_REFRESH_TOKEN": "refresh-tok",
         "NRP_LLM_API": "nrp-secret",
     }
+    # Phase 1's start-of-run config copy, not the user's file, which may have been overwritten since
+    assert payload["parameterSet"]["appArgs"] == [
+        {"name": "config_file", "arg": "/expanse/lustre/scratch/harvest/temp_project/jobs/job-phase1-uuid/run_config.yaml"}]
     assert payload["notes"] == {
         "parent_job": "job-phase1-uuid",
         "parent_name": "curriculum-run-1234",
@@ -133,7 +136,7 @@ def test_build_eval_cpu_payload_scores_the_phase2_job_from_a_config_copy():
     assert payload["execSystemLogicalQueue"] == "tapisShared"
     assert {"name": "gpu-request", "arg": "--gpus=1", "include": False} in payload["parameterSet"]["schedulerOptions"]
     # the copy in the Phase 2 job folder, not the user's file
-    assert payload["parameterSet"]["appArgs"] == [{"name": "config_file", "arg": "/scratch/jobs/job-p2-uuid/eval_config.yaml"}]
+    assert payload["parameterSet"]["appArgs"] == [{"name": "config_file", "arg": "/scratch/jobs/job-p2-uuid/run_config.yaml"}]
     env = {e["key"]: e["value"] for e in payload["parameterSet"]["envVariables"]}
     assert env == {
         "EVAL_FROM_DIR": "/scratch/jobs/job-p2-uuid",
@@ -153,5 +156,17 @@ def test_submit_eval_cpu_job_copies_the_config_then_submits(monkeypatch, tmp_pat
     seen = {}
     monkeypatch.setattr(tapis_handoff, "submit_phase2_cpu_job", lambda **kw: seen.update(kw) or {"uuid": "e"})
     tapis_handoff.submit_eval_cpu_job(str(cfg), job_dir=str(job_dir))
-    assert (job_dir / "eval_config.yaml").read_text(encoding="utf-8") == "execution: {}\n"
+    assert (job_dir / "run_config.yaml").read_text(encoding="utf-8") == "execution: {}\n"
     assert seen["build"] is tapis_handoff.build_eval_cpu_payload
+
+
+def test_submit_eval_cpu_job_keeps_the_start_of_run_copy(monkeypatch, tmp_path):
+    # The user's file was overwritten while the run took hours; the eval job must read the config the run started with
+    cfg = tmp_path / "cfg.yaml"
+    cfg.write_text("edited later\n", encoding="utf-8")
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    (job_dir / "run_config.yaml").write_text("as the run started\n", encoding="utf-8")
+    monkeypatch.setattr(tapis_handoff, "submit_phase2_cpu_job", lambda **kw: {"uuid": "e"})
+    tapis_handoff.submit_eval_cpu_job(str(cfg), job_dir=str(job_dir))
+    assert (job_dir / "run_config.yaml").read_text(encoding="utf-8") == "as the run started\n"

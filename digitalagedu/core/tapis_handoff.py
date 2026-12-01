@@ -25,9 +25,10 @@ CPU_QUEUE = "tapisShared"
 CPU_MAX_MINUTES = 800
 EVAL_BUDGET_MINUTES = 300  # stop starting new weeks after this; the job's limit is still CPU_MAX_MINUTES
 EVAL_REPEAT = 2  # judge and simulated-learner runs per week
-# The eval job reads the config from this copy in the Phase 2 job folder: the user's own file may be edited or
-# deleted by the time the job starts, and a changed file fails the rerun's config hash check
-EVAL_CONFIG_COPY = "eval_config.yaml"
+# entrypoint.sh copies the job's config here, in its own folder, as the job starts; follow-up jobs read this copy.
+# The user's own file can be overwritten while a run takes hours (an Assistant run with the same name did, and the eval
+# job then failed the config hash check), and the hash in provenance.json is of the file as the run started
+RUN_CONFIG_COPY = "run_config.yaml"
 
 
 def detect_current_job_uuid(cwd: Optional[str] = None) -> Optional[str]:
@@ -115,14 +116,16 @@ def build_phase2_cpu_payload(
     nrp_api_key: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Builds a Tapis CPU job submission payload mirroring `parent` with GPU flags excluded."""
+    job_dir = _job_dir(parent, root_dir)
     return _cpu_payload(
         parent,
         suffix="p2",
         description=f"Automatic Phase 2 CPU job for {parent['name']}",
-        env=[{"key": "RERUN_FROM_DIR", "value": _job_dir(parent, root_dir)}, {"key": "RERUN_WEEKS", "value": "all"}],
+        env=[{"key": "RERUN_FROM_DIR", "value": job_dir}, {"key": "RERUN_WEEKS", "value": "all"}],
         notes={"auto_phase2": True, "rerun": "phase2", "weeks": "all", "queue": "cpu"},
         refresh_token=refresh_token,
         nrp_api_key=nrp_api_key,
+        config_file=f"{job_dir}/{RUN_CONFIG_COPY}",
     )
 
 
@@ -146,7 +149,7 @@ def build_eval_cpu_payload(
         notes={"task": "evaluate", "auto_eval": True, "queue": "cpu"},
         refresh_token=refresh_token,
         nrp_api_key=nrp_api_key,
-        config_file=f"{job_dir}/{EVAL_CONFIG_COPY}",
+        config_file=f"{job_dir}/{RUN_CONFIG_COPY}",
     )
 
 
@@ -240,8 +243,11 @@ def submit_phase2_cpu_job(
 
 
 def submit_eval_cpu_job(config_path: str, job_dir: Optional[str] = None, **kwargs) -> Dict[str, Any]:
-    """Copies the config into this (Phase 2) job's folder, where the eval job reads it, then submits the eval job."""
-    shutil.copyfile(config_path, os.path.join(job_dir or os.getcwd(), EVAL_CONFIG_COPY))
+    """Submits the eval job, which reads this (Phase 2) job's start-of-run config copy. Copies it here only when the
+    job has none (a run started outside entrypoint.sh): a copy made now could be a file edited since the run started."""
+    copy = os.path.join(job_dir or os.getcwd(), RUN_CONFIG_COPY)
+    if not os.path.isfile(copy):
+        shutil.copyfile(config_path, copy)
     return submit_phase2_cpu_job(build=build_eval_cpu_payload, **kwargs)
 
 

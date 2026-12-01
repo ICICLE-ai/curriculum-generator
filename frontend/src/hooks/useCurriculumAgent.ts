@@ -233,7 +233,10 @@ export function useCurriculumAgent(): CurriculumAgent {
       const recent = (await fetchUserJobs(token, 20)).find((j) => j.name === jobName && Date.now() - Date.parse(j.created || '') < DUPLICATE_WINDOW_MS);
       if (recent) throw new Error(`A run named ${jobName} was just submitted. Change the run name to submit again.`);
 
-      const { clusterPath } = await exportConfigToTapis(token, cleanUsername, `${jobName}.yaml`, draftYaml(draft));
+      // One file per submission: a run's follow-up jobs (Phase 2, review, reruns) read its config, and a later course
+      // with the same run name used to overwrite it mid-run (the eval job then failed the config hash check)
+      const stamp = new Date().toISOString().slice(0, 16).replace(/\D/g, '');
+      const { clusterPath } = await exportConfigToTapis(token, cleanUsername, `${jobName}-${stamp}.yaml`, draftYaml(draft));
       const refresh = await ensureRefreshToken(token);
       const reuse = draft.reuseFrom;
       const payload = reuse
