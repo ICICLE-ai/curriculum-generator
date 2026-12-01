@@ -10,7 +10,7 @@ import {
   listSystemFiles,
 } from '../../services/tapis';
 import { inspectDataset as inspectHfDataset, searchDatasets } from '../../services/huggingface';
-import { applyPatch, editWeek, missingFields, setWeekPlan, validateDraft } from './draft';
+import { applyPatch, editWeek, missingFields, setWeek, setWeekPlan, validateDraft } from './draft';
 import { describePlan, validateDatasetPlan } from './datasetPlan';
 import { loadFindings } from './revisionFiles';
 import { explainFailure, parseFailures } from './failures';
@@ -132,8 +132,10 @@ export async function executeTool(name: string, args: any, ctx: ToolContext): Pr
     }
     case 'set_week_plan':
       return draftResult(setWeekPlan(ctx.getDraft(), args.modules), { kind: 'week_plan' });
+    case 'set_week':
+      return draftResult(setWeek(ctx.getDraft(), Number(args.week), args.modules), { kind: 'week_plan' });
     case 'edit_week':
-      return draftResult(editWeek(ctx.getDraft(), Number(args.week), args.patch), { kind: 'week_plan' });
+      return draftResult(editWeek(ctx.getDraft(), Number(args.week), args.patch, args.module === undefined ? undefined : Number(args.module)), { kind: 'week_plan' });
     case 'show_upload_card':
       ctx.postCard({ kind: 'upload' });
       return { ok: true, note: 'Card shown. Wait for the educator to upload.' };

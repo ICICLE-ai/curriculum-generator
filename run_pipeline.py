@@ -19,6 +19,9 @@ from digitalagedu.core import (
 )
 from digitalagedu.core.progress_tracker import ProgressTracker
 
+# Images run through the per-image stages when execution.max_samples is unset (~40 min, ~4,000 output files)
+DEFAULT_MAX_SAMPLES = 1000
+
 # -----------------------------
 # HELPER: Extract Ground Truth
 # -----------------------------
@@ -312,8 +315,13 @@ def run_pipeline(config_path, phase="all", from_run=None, weeks="failed", from_b
 
         print("\nTotal images found:", len(all_images))
 
-        # SAMPLE IMAGES: Evenly split max_samples across detected classes
-        if config.execution.max_samples is None:
+        # SAMPLE IMAGES: Evenly split max_samples across detected classes. Unset still caps the per-image stages
+        # (segmentation, attention, Grad-CAM): ~4 files per image, and Tapis won't archive more than 10,000 files.
+        max_samples = config.execution.max_samples
+        if max_samples is None and len(all_images) > DEFAULT_MAX_SAMPLES:
+            max_samples = DEFAULT_MAX_SAMPLES
+            print(f"[Sampling] execution.max_samples not set: capping per-image stages at {DEFAULT_MAX_SAMPLES} images (training still uses the full dataset)")
+        if max_samples is None:
             sample_images = all_images
         else:
             class_to_imgs = defaultdict(list)
@@ -322,12 +330,12 @@ def run_pipeline(config_path, phase="all", from_run=None, weeks="failed", from_b
                 class_to_imgs[cls_name].append(img_p)
 
             num_cls = len(classes) if classes else 1
-            per_class_quota = max(1, config.execution.max_samples // num_cls)
-            remainder = config.execution.max_samples % num_cls
+            per_class_quota = max(1, max_samples // num_cls)
+            remainder = max_samples % num_cls
 
             rng = random.Random(seed)
             sample_images = []
-            print(f"[Sampling] Distributing max_samples={config.execution.max_samples} evenly across {num_cls} classes (~{per_class_quota} per class)...")
+            print(f"[Sampling] Distributing max_samples={max_samples} evenly across {num_cls} classes (~{per_class_quota} per class)...")
             for idx, cls_name in enumerate(classes):
                 c_imgs = list(class_to_imgs.get(cls_name, []))
                 rng.shuffle(c_imgs)

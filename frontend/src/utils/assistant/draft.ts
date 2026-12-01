@@ -1,4 +1,4 @@
-// Draft state helpers for the Curriculum Assistant. Everything the LLM sends goes through applyPatch/setWeekPlan/editWeek.
+// Draft state helpers for the Curriculum Assistant. Everything the LLM sends goes through applyPatch/setWeekPlan/setWeek/editWeek.
 import { DEFAULT_LLM_MODELS, generateCurriculumYaml } from '../yamlGenerator.ts';
 import schema from '../../data/rootConfigSchema.json' with { type: 'json' };
 import type { CurriculumModule, Draft, FieldChange, MissingField, PatchResult } from './types.ts';
@@ -7,6 +7,10 @@ import type { CurriculumModule, Draft, FieldChange, MissingField, PatchResult } 
 const weeksSchema = schema.$defs.CurriculumConfig.properties.weeks.anyOf[0] as { minimum?: number; maximum?: number };
 export const WEEKS_MIN = weeksSchema.minimum ?? 4;
 export const WEEKS_MAX = weeksSchema.maximum ?? 24;
+export const MODULES_PER_WEEK_MAX = 6;
+
+/** A week can hold several modules, so the course length is the number of distinct weeks. */
+export const weekCount = (modules: CurriculumModule[]) => new Set(modules.map((m) => m.week)).size;
 
 export const DEFAULT_DRAFT: Draft = {
   domain: '',
@@ -119,7 +123,11 @@ export function applyPatch(d: Draft, patch: unknown): PatchResult {
     else if (!PATCH_KEYS.has(k)) errs.push(`unknown field "${k}"`);
     else if (k === 'weeks') {
       if (!Number.isInteger(v) || (v as number) < WEEKS_MIN || (v as number) > WEEKS_MAX) errs.push(`weeks must be an integer between ${WEEKS_MIN} and ${WEEKS_MAX}`);
-      else next.modules = Array.from({ length: v as number }, (_, i) => d.modules[i] ?? placeholder(i + 1));
+      else {
+        const n = v as number;
+        const added = Array.from({ length: n }, (_, i) => i + 1).filter((w) => !d.modules.some((m) => m.week === w)).map(placeholder);
+        next.modules = [...d.modules.filter((m) => m.week <= n), ...added].sort((a, b) => a.week - b.week);
+      }
     } else if (k === 'codingExperience') {
       if ((CODING as readonly unknown[]).includes(v)) next.codingExperience = v as Draft['codingExperience'];
       else errs.push(`codingExperience must be one of ${CODING.join(', ')}`);
@@ -132,41 +140,90 @@ export function applyPatch(d: Draft, patch: unknown): PatchResult {
     }
   }
   if (errs.length) return fail(d, errs);
-  const changes = Object.keys(patch).flatMap((k) => (k === 'weeks' ? diff('weeks', d.modules.length, next.modules.length) : diff(k, rec(d)[k], rec(next)[k])));
+  const changes = Object.keys(patch).flatMap((k) => (k === 'weeks' ? diff('weeks', weekCount(d.modules), weekCount(next.modules)) : diff(k, rec(d)[k], rec(next)[k])));
   return { ok: true, draft: next, errors: [], changes };
 }
 
+// One new module: validated fields, the given week, and an id unique among `used`
+function newModule(raw: Record<string, unknown>, week: number, label: string, used: Set<string>, errs: string[]): CurriculumModule {
+  const f = moduleFields(raw, label, false, errs);
+  const base = slug(f.title ?? '');
+  let id = base;
+  for (let n = 2; used.has(id); n++) id = `${base}_${n}`;
+  used.add(id);
+  return { ...placeholder(week), ...f, id, week };
+}
+
+function weekErrors(modules: CurriculumModule[]): string[] {
+  const counts = new Map<number, number>();
+  for (const m of modules) counts.set(m.week, (counts.get(m.week) ?? 0) + 1);
+  const n = counts.size;
+  const errs: string[] = [];
+  if (n < WEEKS_MIN || n > WEEKS_MAX) errs.push(`the plan needs ${WEEKS_MIN} to ${WEEKS_MAX} weeks, got ${n}`);
+  const gap = Array.from({ length: n }, (_, i) => i + 1).find((w) => !counts.has(w));
+  if (gap) errs.push(`weeks must be numbered 1 to ${n} with no gaps; week ${gap} is missing`);
+  for (const [w, c] of counts) if (c > MODULES_PER_WEEK_MAX) errs.push(`week ${w} has ${c} modules; at most ${MODULES_PER_WEEK_MAX}`);
+  return errs;
+}
+
+/** The whole plan. Each module may carry a week number (several modules can share a week); with none, module n is week n. */
 export function setWeekPlan(d: Draft, modules: unknown): PatchResult {
   if (!Array.isArray(modules)) return fail(d, ['modules must be an array']);
-  if (modules.length < WEEKS_MIN || modules.length > WEEKS_MAX) return fail(d, [`the plan needs ${WEEKS_MIN} to ${WEEKS_MAX} weeks, got ${modules.length}`]);
+  const given = modules.filter((m) => isObj(m) && 'week' in m).length;
+  if (given && given !== modules.length) return fail(d, ['give every module a week number, or none (then module n is week n)']);
   const errs: string[] = [];
   const used = new Set<string>();
   const next = modules.map((m, i): CurriculumModule => {
+    const label = given ? `module ${i + 1}` : `week ${i + 1}`;
     if (!isObj(m)) {
-      errs.push(`week ${i + 1} must be an object`);
+      errs.push(`${label} must be an object`);
       return placeholder(i + 1);
     }
-    const f = moduleFields(m, `week ${i + 1}`, false, errs);
-    const base = slug(f.title ?? '');
-    let id = base;
-    for (let n = 2; used.has(id); n++) id = `${base}_${n}`;
-    used.add(id);
-    return { ...placeholder(i + 1), ...f, id, week: i + 1 };
+    const { week, ...fields } = m;
+    const w = given ? week : i + 1;
+    if (!Number.isInteger(w) || (w as number) < 1 || (w as number) > WEEKS_MAX) errs.push(`${label}.week must be an integer 1-${WEEKS_MAX}`);
+    return newModule(fields, w as number, label, used, errs);
   });
+  if (!errs.length) errs.push(...weekErrors(next));
   if (errs.length) return fail(d, errs);
+  next.sort((a, b) => a.week - b.week); // stable: modules of one week keep the order given
   return { ok: true, draft: { ...d, modules: next }, errors: [], changes: diff('modules', d.modules, next) };
 }
 
-export function editWeek(d: Draft, week: number, patch: unknown): PatchResult {
-  const idx = d.modules.findIndex((m) => m.week === week);
-  if (idx < 0) return fail(d, [`there is no week ${week} in the plan`]);
-  if (!isObj(patch)) return fail(d, ['patch must be an object']);
+/** Replace the modules of one existing week, e.g. split it into several shorter ones. */
+export function setWeek(d: Draft, week: number, modules: unknown): PatchResult {
+  if (!d.modules.some((m) => m.week === week)) return fail(d, [`there is no week ${week} in the plan; use set_week_plan to change the number of weeks`]);
+  if (!Array.isArray(modules) || modules.length < 1 || modules.length > MODULES_PER_WEEK_MAX) return fail(d, [`modules must be an array of 1-${MODULES_PER_WEEK_MAX} modules`]);
   const errs: string[] = [];
-  const f = moduleFields(patch, `week ${week}`, true, errs);
+  const used = new Set(d.modules.filter((m) => m.week !== week).map((m) => m.id));
+  const mine = modules.map((m, i) => {
+    const label = `week ${week} module ${i + 1}`;
+    if (isObj(m)) return newModule(m, week, label, used, errs);
+    errs.push(`${label} must be an object`);
+    return placeholder(week);
+  });
+  if (errs.length) return fail(d, errs);
+  const next = [...d.modules.filter((m) => m.week < week), ...mine, ...d.modules.filter((m) => m.week > week)];
+  const titles = (ms: CurriculumModule[]) => ms.filter((m) => m.week === week).map((m) => m.title);
+  return { ok: true, draft: { ...d, modules: next }, errors: [], changes: diff(`week ${week}`, titles(d.modules), titles(next)) };
+}
+
+/** Edit one module. `module` (1 = first) picks it when the week has several. */
+export function editWeek(d: Draft, week: number, patch: unknown, module?: number): PatchResult {
+  const mine = d.modules.flatMap((m, i) => (m.week === week ? [i] : []));
+  if (!mine.length) return fail(d, [`there is no week ${week} in the plan`]);
+  if (module === undefined && mine.length > 1) return fail(d, [`week ${week} has ${mine.length} modules; say which with module (1-${mine.length})`]);
+  const n = module ?? 1;
+  if (!Number.isInteger(n) || n < 1 || n > mine.length) return fail(d, [`module must be 1-${mine.length} for week ${week}`]);
+  if (!isObj(patch)) return fail(d, ['patch must be an object']);
+  const idx = mine[n - 1];
+  const label = mine.length > 1 ? `week ${week} module ${n}` : `week ${week}`;
+  const errs: string[] = [];
+  const f = moduleFields(patch, label, true, errs);
   if (errs.length) return fail(d, errs);
   const next = { ...d.modules[idx], ...f };
   const modules = d.modules.map((m, i) => (i === idx ? next : m));
-  const changes = Object.keys(f).flatMap((k) => diff(`week ${week}.${k}`, rec(d.modules[idx])[k], rec(next)[k]));
+  const changes = Object.keys(f).flatMap((k) => diff(`${label}.${k}`, rec(d.modules[idx])[k], rec(next)[k]));
   return { ok: true, draft: { ...d, modules }, errors: [], changes };
 }
 
@@ -190,12 +247,17 @@ export function missingFields(d: Draft): MissingField[] {
   if (d.modules.length && d.modules.every((m) => !m.title.trim())) {
     out.push({ field: 'modules', question: 'Propose the whole weekly plan now with set_week_plan, then ask the educator to review it.' });
   } else {
-    const weeks = d.modules.map((m) => m.week).sort((a, b) => a - b);
-    if (weeks.some((w, i) => w !== i + 1)) out.push({ field: 'modules', question: `The weeks must be numbered 1 to ${weeks.length} with no gaps or repeats; fix the plan.` });
+    const weeks = [...new Set(d.modules.map((m) => m.week))].sort((a, b) => a - b);
+    if (weeks.some((w, i) => w !== i + 1)) out.push({ field: 'modules', question: `The weeks must be numbered 1 to ${weeks.length} with no gaps; fix the plan.` });
+    const seen = new Map<number, number>();
     for (const m of d.modules) {
-      need(m.title.trim(), `week ${m.week}.title`, `Week ${m.week} needs a title.`);
-      need(m.context.trim(), `week ${m.week}.context`, `Week ${m.week} needs a short description of what it covers.`);
-      need(m.learning_outcomes.length, `week ${m.week}.learning_outcomes`, `Week ${m.week} needs at least one learning outcome.`);
+      const n = (seen.get(m.week) ?? 0) + 1;
+      seen.set(m.week, n);
+      const label = d.modules.filter((x) => x.week === m.week).length > 1 ? `week ${m.week} module ${n}` : `week ${m.week}`;
+      const Label = label[0].toUpperCase() + label.slice(1);
+      need(m.title.trim(), `${label}.title`, `${Label} needs a title.`);
+      need(m.context.trim(), `${label}.context`, `${Label} needs a short description of what it covers.`);
+      need(m.learning_outcomes.length, `${label}.learning_outcomes`, `${Label} needs at least one learning outcome.`);
     }
   }
   need(d.datasetPath.trim(), 'datasetPath', 'Which image dataset should the course use? Ask them to upload one or pick an existing one.');
@@ -208,7 +270,8 @@ export function missingFields(d: Draft): MissingField[] {
 
 export function validateDraft(d: Draft): string[] {
   const errs = missingFields(d).map((m) => `${m.field}: ${m.question}`);
-  if (d.modules.length && (d.modules.length < WEEKS_MIN || d.modules.length > WEEKS_MAX)) errs.push(`weeks must be between ${WEEKS_MIN} and ${WEEKS_MAX}`);
+  const n = weekCount(d.modules);
+  if (n && (n < WEEKS_MIN || n > WEEKS_MAX)) errs.push(`weeks must be between ${WEEKS_MIN} and ${WEEKS_MAX}`);
   if (d.outputPath) relativePath(d.outputPath, errs);
   return errs;
 }
@@ -216,7 +279,7 @@ export function validateDraft(d: Draft): string[] {
 /** The draft and what is missing, put into the system prompt every model call so the model never spends a call reading state. */
 export function draftContext(d: Draft): string {
   const { llmModels: _m, device: _d, batchSize: _b, imageSize: _i, maxSamples: _s, seed: _e, resources: _r, ...shown } = d;
-  return JSON.stringify({ draft: { ...shown, weeks: d.modules.length }, missing: missingFields(d) });
+  return JSON.stringify({ draft: { ...shown, weeks: weekCount(d.modules) }, missing: missingFields(d) });
 }
 
 const CODING_PHRASE: Record<string, string> = {

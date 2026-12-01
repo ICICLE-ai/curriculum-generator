@@ -51,7 +51,7 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({ onNavigate, onOpenJob 
         }
       />
 
-      <section className="grid-3">
+      <section className="grid-3" data-tour="overview-steps">
         <div className="card workflow-card">
           <div className="stack-sm">
             <div className="row-between">
@@ -116,7 +116,7 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({ onNavigate, onOpenJob 
         </div>
       </section>
 
-      <section className="card">
+      <section className="card" data-tour="recent-runs">
         <div className="card-header">
           <div>
             <h2 className="card-title">Recent Runs</h2>

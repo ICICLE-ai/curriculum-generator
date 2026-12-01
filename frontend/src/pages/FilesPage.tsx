@@ -161,7 +161,7 @@ export const FilesPage: React.FC<FilesPageProps> = ({ initialJobUuid }) => {
         <div role="alert" className="alert alert-error">Sign in to see your files.</div>
       ) : (
         <div className="grid-2" style={{ gridTemplateColumns: 'minmax(200px, 280px) 1fr', alignItems: 'start' }}>
-          <nav className="card stack-sm" aria-label="Places">
+          <nav className="card stack-sm" aria-label="Places" data-tour="files-places">
             <h2 className="section-title">Places</h2>
             {roots.map((r) => (
               <button
@@ -181,7 +181,7 @@ export const FilesPage: React.FC<FilesPageProps> = ({ initialJobUuid }) => {
             {rootsError != null && <ErrorNote err={rootsError} />}
           </nav>
 
-          <section className="card stack" aria-label="Files">
+          <section className="card stack" aria-label="Files" data-tour="files-list">
             <div className="breadcrumb-bar">
               <div className="breadcrumb-trail">
                 <button type="button" className={`breadcrumb-btn ${crumbs.length === 0 ? 'is-current' : ''}`} onClick={() => setSub('')}>

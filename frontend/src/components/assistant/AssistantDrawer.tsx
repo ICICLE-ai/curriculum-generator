@@ -30,7 +30,7 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({ helper, pageLa
 
   if (!open) {
     return (
-      <button ref={launcherRef} type="button" className="assistant-launcher" onClick={() => setOpen(true)} aria-label="Ask about this page">
+      <button ref={launcherRef} type="button" className="assistant-launcher" data-tour="page-helper" onClick={() => setOpen(true)} aria-label="Ask about this page">
         <MessageCircle size={20} aria-hidden="true" />
         <span>Ask about this page</span>
         {helper.busy && <span className="assistant-launcher-dot" aria-hidden="true" />}

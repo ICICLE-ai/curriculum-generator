@@ -160,7 +160,7 @@ class CurriculumService:
         }
         
         modules = getattr(self.config.curriculum, "modules", None) or []
-        sorted_modules = sorted(modules, key=lambda m: (m.week if m.week is not None else 999, m.id))
+        sorted_modules = sorted(modules, key=lambda m: m.week if m.week is not None else 999)  # stable: a week's modules keep their config order
         activities = []
         for mod in sorted_modules:
             if mod.id in module_activity_map:
@@ -177,7 +177,7 @@ class CurriculumService:
     def _distribute_activities(self, activities):
         week_distribution = {}
         modules = getattr(self.config.curriculum, "modules", None) or []
-        sorted_modules = sorted(modules, key=lambda m: (m.week if m.week is not None else 999, m.id))
+        sorted_modules = sorted(modules, key=lambda m: m.week if m.week is not None else 999)  # stable: a week's modules keep their config order
 
         for mod, act in zip(sorted_modules, activities):
             week_num = mod.week or 1

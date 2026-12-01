@@ -4,6 +4,7 @@ import { parseJwt, type DecodedTapisJWT } from '../utils/jwt';
 import { setStoredToken, setStoredRefreshToken } from '../utils/storage';
 import { getTapisApiUrl } from '../services/tapis';
 import { TokenLoginForm, CredentialsLoginForm } from '../components/login';
+import { ThemeToggle } from '../components/ThemeToggle';
 
 interface LoginPageProps {
   onLoginSuccess: (token: string) => void;
@@ -108,6 +109,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
 
   return (
     <div className="login-shell">
+      <ThemeToggle className="login-theme-toggle" />
       <div className="card login-card">
         <div className="login-header">
           <div className="login-mark" aria-hidden="true">

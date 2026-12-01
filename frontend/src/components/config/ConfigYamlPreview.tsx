@@ -62,7 +62,7 @@ export const ConfigYamlPreview: React.FC<ConfigYamlPreviewProps> = ({
 
   return (
     <>
-      <div className="row-wrap">
+      <div className="row-wrap" data-tour="config-export">
         <button type="button" className="btn btn-secondary" onClick={handleDownload}>
           <Download size={15} aria-hidden="true" />
           <span>Download .yaml</span>

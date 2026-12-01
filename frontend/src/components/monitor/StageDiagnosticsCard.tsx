@@ -5,7 +5,7 @@ import { StatusBadge } from '../ui';
 export const StageDiagnosticsCard: React.FC<{ selectedStage: PipelineStage | null }> = ({ selectedStage }) => {
   if (!selectedStage) return null;
   return (
-    <section className="card">
+    <section className="card" data-tour="stage-diagnostics">
       <div className="card-header">
         <h2 className="section-title">{selectedStage.name}</h2>
         <StatusBadge status={selectedStage.status} />

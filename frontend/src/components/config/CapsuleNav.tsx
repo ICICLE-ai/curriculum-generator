@@ -38,7 +38,7 @@ export const CapsuleNav: React.FC<CapsuleNavProps> = ({
 
   return (
     <aside className="config-rail">
-      <nav className="config-rail-nav" role="tablist" aria-label="Curriculum Studio Navigation" aria-orientation="vertical">
+      <nav className="config-rail-nav" data-tour="config-sections" role="tablist" aria-label="Curriculum Studio Navigation" aria-orientation="vertical">
         {tabs.map((tab) => {
           const isActive = activeSection === tab.id;
           return (

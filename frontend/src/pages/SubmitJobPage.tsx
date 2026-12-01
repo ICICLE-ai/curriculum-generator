@@ -195,7 +195,7 @@ export const SubmitJobPage: React.FC<SubmitJobPageProps> = ({ onJobSubmitted }) 
     <div className="page-container">
       <PageHeader
         title="Submit HPC Run"
-        description="Launch your curriculum pipeline on SDSC Expanse via Tapis."
+        description="Run a saved config on Expanse."
       />
 
       <div className="submit-shell">
@@ -231,20 +231,15 @@ export const SubmitJobPage: React.FC<SubmitJobPageProps> = ({ onJobSubmitted }) 
                     onClick={() => handleRunModeChange('full')}
                     className={`pill ${runMode === 'full' ? 'is-selected' : ''}`}
                   >
-                    Full Run (Phase 1 GPU → Auto Phase 2 CPU)
+                    Full run
                   </button>
                   <button
                     type="button"
                     onClick={() => handleRunModeChange('cpu_phase2')}
                     className={`pill ${runMode === 'cpu_phase2' ? 'is-selected' : ''}`}
                   >
-                    Phase 2 from Archive (CPU)
+                    Phase 2 only
                   </button>
-                </div>
-                <div className="form-helper">
-                  {runMode === 'full'
-                    ? `Runs Phase 1 on GPU, auto-submits a Phase 2 CPU job, and archives Phase 1 to users/${cleanUsername}/${TAPIS_ARCHIVES_DIR}/.`
-                    : 'Runs on the CPU queue (tapisShared, up to 800 min, no GPU billed) using an archived Phase 1 content bank.'}
                 </div>
               </div>
 
@@ -252,7 +247,7 @@ export const SubmitJobPage: React.FC<SubmitJobPageProps> = ({ onJobSubmitted }) 
                 <div className="inset-panel stack" style={{ marginBottom: 'var(--space-4)' }}>
                   <div className="row-between">
                     <label htmlFor="archive-select" className="form-label mb-0">
-                      Archived Phase 1 Content Bank
+                      Phase 1 archive
                     </label>
                     <button
                       type="button"
@@ -279,8 +274,8 @@ export const SubmitJobPage: React.FC<SubmitJobPageProps> = ({ onJobSubmitted }) 
                       {isLoadingArchives
                         ? 'Loading archives...'
                         : userArchives.length > 0
-                        ? 'Select an archived Phase 1 run...'
-                        : 'No Phase 1 archives found yet'}
+                        ? 'Select an archive...'
+                        : 'No archives yet'}
                     </option>
                     {userArchives.map((arch) => (
                       <option key={arch.path} value={arch.clusterPath || arch.path}>
@@ -297,9 +292,6 @@ export const SubmitJobPage: React.FC<SubmitJobPageProps> = ({ onJobSubmitted }) 
                     onChange={(e) => setSelectedArchivePath(e.target.value)}
                     placeholder={`${systemRootDir || '/expanse/lustre/scratch/.../'}users/${cleanUsername}/${TAPIS_ARCHIVES_DIR}/<job-name>`}
                   />
-                  <div className="form-helper">
-                    Archived automatically from completed Full Runs under <code>users/{cleanUsername}/{TAPIS_ARCHIVES_DIR}/</code>.
-                  </div>
                 </div>
               )}
 
@@ -367,6 +359,7 @@ export const SubmitJobPage: React.FC<SubmitJobPageProps> = ({ onJobSubmitted }) 
               <button
                 type="submit"
                 className="btn btn-primary"
+                data-tour="submit-run"
                 disabled={isSubmitting}
               >
                 {isSubmitting && <Loader2 size={16} className="spin" aria-hidden="true" />}

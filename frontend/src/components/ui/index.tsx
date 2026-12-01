@@ -1,9 +1,11 @@
 import React from 'react';
+import { CircleHelp } from 'lucide-react';
+import { requestPageTour } from '../../utils/tour';
 
 export { StatusBadge } from './StatusBadge';
 export { Dialog } from './Dialog';
 
-/** Page title, one line saying what the page is for, and the page's actions on the right. */
+/** Page title, one line saying what the page is for, and the page's actions (plus "Tour this page") on the right. */
 export const PageHeader: React.FC<{ title: string; description?: React.ReactNode; actions?: React.ReactNode; children?: React.ReactNode }> = ({
   title,
   description,
@@ -16,7 +18,13 @@ export const PageHeader: React.FC<{ title: string; description?: React.ReactNode
       {description && <p className="page-description">{description}</p>}
       {children}
     </div>
-    {actions && <div className="page-actions">{actions}</div>}
+    <div className="page-actions">
+      {actions}
+      <button type="button" className="btn btn-sm btn-ghost" onClick={requestPageTour}>
+        <CircleHelp size={14} aria-hidden="true" />
+        <span>Tour this page</span>
+      </button>
+    </div>
   </header>
 );
 

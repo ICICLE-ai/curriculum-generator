@@ -17,7 +17,7 @@ export const JobPayloadPreview: React.FC<JobPayloadPreviewProps> = ({ payload })
   };
 
   return (
-    <div className="card card-compact">
+    <div className="card card-compact" data-tour="job-payload">
       <div className="row-between">
         <button
           type="button"

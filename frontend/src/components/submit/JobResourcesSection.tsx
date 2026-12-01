@@ -65,7 +65,7 @@ export const JobResourcesSection: React.FC<JobResourcesSectionProps> = ({
   const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
 
   return (
-    <div className="stack">
+    <div className="stack" data-tour="job-resources">
       <div className="section-title">Compute Resources</div>
 
       <div className="grid-2">
@@ -81,7 +81,6 @@ export const JobResourcesSection: React.FC<JobResourcesSectionProps> = ({
             onChange={(e) => onChangeResourceAllocation(e.target.value)}
             placeholder="-A uot260"
           />
-          <div className="form-helper">Slurm project account flag (e.g. <code>-A uot260</code>).</div>
         </div>
 
         <div className="form-group">
@@ -110,11 +109,10 @@ export const JobResourcesSection: React.FC<JobResourcesSectionProps> = ({
                 onClick={() => onChangeGpuCount(count)}
                 className={`pill ${gpuCount === count ? 'is-selected' : ''}`}
               >
-                {count === 0 ? '0 (CPU)' : `${count} ${count === 1 ? 'GPU' : 'GPUs'}`}
+                {count === 0 ? 'CPU' : `${count} ${count === 1 ? 'GPU' : 'GPUs'}`}
               </button>
             ))}
           </div>
-          <div className="form-helper">1 GPU is enough for Phase 1; use 0 (CPU) for Content Bank / Phase 2-only runs.</div>
         </div>
       </div>
 
@@ -126,7 +124,7 @@ export const JobResourcesSection: React.FC<JobResourcesSectionProps> = ({
           aria-expanded={showAdvanced}
         >
           {showAdvanced ? <ChevronDown size={15} aria-hidden="true" /> : <ChevronRight size={15} aria-hidden="true" />}
-          <span>Advanced settings (nodes, CPUs, memory, cache, directories)</span>
+          <span>Advanced settings</span>
         </button>
 
         {showAdvanced && (
@@ -252,9 +250,6 @@ export const JobResourcesSection: React.FC<JobResourcesSectionProps> = ({
                   onChange={(e) => onChangeScratchCacheDir(e.target.value)}
                   placeholder="/expanse/lustre/scratch/harvest/temp_project/.cache"
                 />
-                <div className="form-helper">
-                  Redirects Singularity, Hugging Face, Triton, Matplotlib, and W&amp;B caches to scratch storage instead of <code>$HOME</code>.
-                </div>
               </div>
             </div>
 

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ConfigYamlPreview } from '../config/ConfigYamlPreview';
-import { draftYaml, missingFields, runName, underOutputs, validateDraft } from '../../utils/assistant/draft';
+import { draftYaml, missingFields, runName, underOutputs, validateDraft, weekCount } from '../../utils/assistant/draft';
 import { DEFAULT_JOB_FIELDS } from '../../utils/jobPayload';
 import type { CurriculumAgent } from '../../utils/assistant/types';
 
@@ -57,12 +57,12 @@ export const ReviewCard: React.FC<{ agent: CurriculumAgent }> = ({ agent }) => {
           <Field label="Topic area" value={d.domain} />
           <Field label="Students" value={d.targetLevel} />
           <Field label="Coding experience" value={CODING[d.codingExperience ?? '']} />
-          <Field label="Length" value={d.modules.length ? `${d.modules.length} weeks, ${outcomes} learning outcomes` : ''} />
+          <Field label="Length" value={d.modules.length ? `${weekCount(d.modules)} weeks, ${d.modules.length} modules, ${outcomes} learning outcomes` : ''} />
           <Field label="About the course" value={d.contextStatement} />
         </dl>
       </Section>
 
-      <Section title={`Week by week (${d.modules.length})`}>
+      <Section title={`Week by week (${weekCount(d.modules)})`}>
         {d.modules.length ? (
           <ol className="review-weeks">
             {d.modules.map((m) => (

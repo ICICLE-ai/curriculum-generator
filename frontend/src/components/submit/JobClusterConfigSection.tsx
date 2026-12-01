@@ -1,6 +1,8 @@
-import React from 'react';
-import { Folder, FileCode } from 'lucide-react';
+import React, { useState } from 'react';
+import { FolderOpen } from 'lucide-react';
 import type { TapisFileItem } from '../../services/tapis';
+import { Dialog } from '../ui';
+import { FileList } from '../files/FileList';
 
 interface JobClusterConfigSectionProps {
   configFilePath: string;
@@ -19,81 +21,66 @@ export const JobClusterConfigSection: React.FC<JobClusterConfigSectionProps> = (
   userConfigFiles,
   isLoadingConfigs,
 }) => {
+  const [browsing, setBrowsing] = useState(false);
+  const [query, setQuery] = useState('');
+  const pathOf = (file: TapisFileItem) => file.clusterPath || `${systemRootDir}users/${cleanUsername}/${file.name}`;
+  const shown = userConfigFiles
+    .filter((f) => f.name.toLowerCase().includes(query.trim().toLowerCase()))
+    .sort((a, b) => (b.lastModified ?? '').localeCompare(a.lastModified ?? ''));
+
   return (
-    <div className="stack">
-      <div className="row-between">
-        <div className="section-title">Config File</div>
-        {configFilePath && (
-          <button
-            type="button"
-            className="btn btn-sm btn-ghost"
-            onClick={() => onChangeConfigFilePath('')}
-          >
-            Clear Path
-          </button>
-        )}
-      </div>
+    <div className="stack" data-tour="job-cluster">
+      <div className="section-title">Config File</div>
 
       <div className="form-group">
         <label htmlFor="submit-config-path" className="form-label">
-          Config File Path on Cluster
+          Path on cluster
         </label>
-        <input
-          id="submit-config-path"
-          type="text"
-          className="mono"
-          value={configFilePath}
-          onChange={(e) => onChangeConfigFilePath(e.target.value)}
-          placeholder={systemRootDir ? `${systemRootDir}users/${cleanUsername}/config.yaml` : `/cluster/path/users/${cleanUsername}/config.yaml`}
-        />
-        <div className="form-helper">
-          Passed as the <code>config_file</code> argument when the job starts.
-        </div>
-      </div>
-
-      <div className="inset-panel stack-sm">
         <div className="row">
-          <Folder size={15} className="muted" aria-hidden="true" />
-          <strong>Tapis Storage Mapping</strong>
-        </div>
-        <p className="muted">
-          Configs exported to <code>users/{cleanUsername}/smart_curriculum_designer_configs/</code> live on the cluster at:
-        </p>
-        <div className="path-chip">
-          {systemRootDir || '/<cluster_root>/'}users/{cleanUsername}/smart_curriculum_designer_configs/&lt;filename&gt;.yaml
+          <input
+            id="submit-config-path"
+            type="text"
+            className="mono"
+            style={{ flex: 1 }}
+            value={configFilePath}
+            onChange={(e) => onChangeConfigFilePath(e.target.value)}
+            placeholder={`${systemRootDir || '/cluster/path/'}users/${cleanUsername}/config.yaml`}
+          />
+          <button type="button" className="btn btn-secondary" onClick={() => setBrowsing(true)}>
+            <FolderOpen size={15} aria-hidden="true" />
+            <span>Browse{userConfigFiles.length ? ` (${userConfigFiles.length})` : ''}</span>
+          </button>
         </div>
       </div>
 
-      <div className="stack-sm">
-        <div className="section-heading-xs" style={{ marginBottom: 0 }}>
-          Saved Configurations {userConfigFiles.length > 0 ? `(${userConfigFiles.length})` : ''}
-        </div>
-        {isLoadingConfigs ? (
-          <p className="muted">Scanning Tapis storage for saved YAML files...</p>
-        ) : userConfigFiles.length === 0 ? (
-          <p className="muted">
-            No YAML files found in <code>users/{cleanUsername}/smart_curriculum_designer_configs</code>. Export one from Curriculum Config or paste a cluster path above.
-          </p>
-        ) : (
-          <div className="pill-list">
-            {userConfigFiles.map((file) => {
-              const fullClusterPath = file.clusterPath || `${systemRootDir}users/${cleanUsername}/${file.name}`;
-              const isSelected = configFilePath === fullClusterPath;
-              return (
-                <button
-                  key={file.name}
-                  type="button"
-                  onClick={() => onChangeConfigFilePath(fullClusterPath)}
-                  className={`pill ${isSelected ? 'is-selected' : ''}`}
-                >
-                  <FileCode size={14} aria-hidden="true" />
-                  <span>{file.name}</span>
-                </button>
-              );
-            })}
+      {browsing && (
+        <Dialog title="Saved configs" onClose={() => setBrowsing(false)} width={720}>
+          <div className="stack">
+            <input
+              type="search"
+              aria-label="Filter configs"
+              placeholder="Filter by name"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <FileList
+              items={shown}
+              isLoading={isLoadingConfigs}
+              error={null}
+              loadingText="Loading configs..."
+              emptyText={query ? 'No configs match.' : 'No saved configs yet. Export one from Curriculum Config.'}
+              onOpenFolder={() => {}}
+              onOpenFile={(f) => {
+                onChangeConfigFilePath(pathOf(f));
+                setBrowsing(false);
+              }}
+              detailed
+              actionsLabel=""
+              renderActions={(f) => (configFilePath === pathOf(f) ? <span className="badge badge-success">Selected</span> : null)}
+            />
           </div>
-        )}
-      </div>
+        </Dialog>
+      )}
     </div>
   );
 };

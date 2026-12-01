@@ -43,6 +43,7 @@ const THINKING = 'Thinking...';
 const TOOL_STATUS: Record<string, string> = {
   update_draft: 'Updating your course...',
   set_week_plan: 'Drafting your weekly plan...',
+  set_week: 'Reworking a week...',
   edit_week: 'Editing a week...',
   list_datasets: 'Looking at your datasets...',
   show_dataset_picker: 'Looking at your datasets...',

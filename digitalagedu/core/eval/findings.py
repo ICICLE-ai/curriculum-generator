@@ -77,7 +77,7 @@ def findings_for_week(client, model: str, rec: Dict[str, Any], student_level: st
         return []
     reply = structured(client, model, FindingsReply, SYSTEM,
                        f"Students' level: {student_level}\nWeek {rec['week']}: {rec['module_id']}\n\n{_digest(rec)}")
-    return [Finding(id=f"w{rec['week']:02d}-f{k}", week=rec["week"], module_id=rec["module_id"],
+    return [Finding(id=f"w{rec['week']:02d}-{rec['module_id']}-f{k}", week=rec["week"], module_id=rec["module_id"],
                     plain_text=d.plain_text, suggested_fix=d.suggested_fix, source=d.source.strip(),
                     target="not_editable" if _locked(d.source) else d.target)
             for k, d in enumerate(reply.findings, 1)]

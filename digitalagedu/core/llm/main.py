@@ -133,7 +133,7 @@ def _build_modules(root_config: Any, telemetry: Dict[str, Any], client, model_na
         modules_list = [mod.model_copy(update=course_meta) for mod in planned_modules]
         _write_syllabus(syllabus_plan, curriculum, len(modules_list), output_dir)
 
-    modules_list.sort(key=lambda m: (m.week if m.week is not None else 999, m.id))
+    modules_list.sort(key=lambda m: m.week if m.week is not None else 999)  # stable: a week's modules keep their config order
     return modules_list
 
 

@@ -15,7 +15,7 @@ MAX_REQUEST_CHARS = 1000
 
 class Finding(BaseModel):
     """One plain-English issue in a finished week, as shown to the educator (exercises/evaluation/findings.json)."""
-    id: str = Field(description="Unique in the run, e.g. 'w02-f3'")
+    id: str = Field(description="Unique in the run, e.g. 'w02-data_cleaning-f3' (a week can hold several modules)")
     week: int
     module_id: str
     plain_text: str = Field(description="The issue in plain language for a non-technical teacher")

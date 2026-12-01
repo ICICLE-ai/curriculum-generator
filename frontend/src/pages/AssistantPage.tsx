@@ -24,7 +24,7 @@ export const AssistantPage: React.FC<{ agent: CurriculumAgent; onOpenFiles?: (jo
               <button type="button" className="btn btn-sm btn-secondary" onClick={() => setConfirmReset(false)}>Keep it</button>
             </div>
           ) : (
-            <button type="button" className="btn btn-secondary" onClick={() => setConfirmReset(true)}>
+            <button type="button" className="btn btn-secondary" data-tour="start-over" onClick={() => setConfirmReset(true)}>
               <RotateCcw size={14} aria-hidden="true" /><span>Start over</span>
             </button>
           )

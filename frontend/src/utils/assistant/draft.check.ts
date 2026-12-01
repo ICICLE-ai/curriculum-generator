@@ -1,6 +1,6 @@
 // Self-check for the assistant draft helpers: node --experimental-strip-types src/utils/assistant/draft.check.ts
 import assert from 'node:assert/strict';
-import { DEFAULT_DRAFT, WEEKS_MAX, WEEKS_MIN, applyPatch, draftYaml, pipelineLevel, editWeek, missingFields, runName, setDataset, setWeekPlan, validateDraft } from './draft.ts';
+import { DEFAULT_DRAFT, WEEKS_MAX, WEEKS_MIN, applyPatch, draftYaml, pipelineLevel, editWeek, missingFields, runName, setDataset, setWeek, setWeekPlan, validateDraft, weekCount } from './draft.ts';
 
 const fields = (d: Parameters<typeof missingFields>[0]) => missingFields(d).map((m) => m.field);
 
@@ -57,7 +57,38 @@ assert.ok(!editWeek(d, 2, { title: 'Models', learning_outcomes: [] }).ok);
 const e = editWeek(d, 2, { title: 'Models' });
 assert.ok(e.ok && e.draft.modules[1].title === 'Models' && e.draft.modules[1].id === 'intro_2' && e.changes.length === 1);
 assert.ok(!editWeek(d, 9, { title: 'x' }).ok);
-assert.deepEqual(fields({ ...d, modules: [...d.modules.slice(0, 3), { ...d.modules[3], week: 3 }] }), ['modules']);
+assert.deepEqual(fields({ ...d, modules: [...d.modules.slice(0, 3), { ...d.modules[3], week: 5 }] }), ['modules']);
+
+// several modules in one week: week numbers given, order within a week kept, weeks counted not modules
+const wk = (week: number, title: string) => ({ ...mod(title), week });
+const multi = setWeekPlan(d, [wk(1, 'Cells'), wk(1, 'Variables'), wk(2, 'Loops'), wk(1, 'Lists'), wk(3, 'Data'), wk(4, 'Models')]);
+assert.ok(multi.ok, multi.errors.join());
+assert.deepEqual(multi.draft.modules.map((m) => `${m.week}:${m.title}`), ['1:Cells', '1:Variables', '1:Lists', '2:Loops', '3:Data', '4:Models']);
+assert.equal(weekCount(multi.draft.modules), 4);
+assert.deepEqual(validateDraft(multi.draft), []);
+assert.ok(!setWeekPlan(d, [wk(1, 'a'), wk(2, 'b'), wk(3, 'c'), wk(5, 'e')]).ok, 'gap');
+assert.ok(!setWeekPlan(d, [wk(1, 'a'), wk(1, 'b'), wk(1, 'c'), wk(1, 'd')]).ok, 'only 1 week');
+assert.ok(!setWeekPlan(d, [wk(1, 'a'), mod('b'), mod('c'), mod('d')]).ok, 'week on some modules only');
+assert.ok(!setWeekPlan(d, [...Array.from({ length: 7 }, (_, i) => wk(1, `m${i}`)), wk(2, 'b'), wk(3, 'c'), wk(4, 'd')]).ok, '7 in a week');
+
+// set_week splits one week into several modules; the others stay; ids stay unique
+const split = setWeek(d, 1, [{ ...mod('Data & Models'), estimated_days: 2 }, { ...mod('Loops'), estimated_days: 2 }, { ...mod('Lists'), estimated_days: 2 }]);
+assert.ok(split.ok, split.errors.join());
+assert.deepEqual(split.draft.modules.map((m) => `${m.week}:${m.id}`), ['1:data_models_2', '1:loops', '1:lists', '2:intro_2', '3:data_models', '4:intro_3']);
+assert.equal(weekCount(split.draft.modules), 4);
+assert.ok(!setWeek(d, 9, [mod('x')]).ok);
+assert.ok(!setWeek(d, 1, []).ok);
+// edit_week must say which module once a week has several
+assert.ok(!editWeek(split.draft, 1, { title: 'X' }).ok);
+const e2 = editWeek(split.draft, 1, { title: 'Looping' }, 2);
+assert.ok(e2.ok && e2.draft.modules[1].title === 'Looping' && e2.draft.modules[0].title === 'Data & Models');
+assert.ok(!editWeek(split.draft, 1, { title: 'X' }, 4).ok);
+// a blank module in a shared week is named by its position
+const blankSecond = { ...split.draft, modules: split.draft.modules.map((m, i) => (i === 1 ? { ...m, title: '' } : m)) };
+assert.deepEqual(fields(blankSecond), ['week 1 module 2.title']);
+// changing the number of weeks keeps a week's extra modules and drops later weeks
+const shorter = applyPatch(split.draft, { weeks: 5 });
+assert.ok(shorter.ok && weekCount(shorter.draft.modules) === 5 && shorter.draft.modules.length === 7);
 console.log('draft.check ok');
 
 // coding experience: enum only, and it reaches target_level in the YAML the run uses

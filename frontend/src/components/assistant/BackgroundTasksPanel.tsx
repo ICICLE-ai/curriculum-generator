@@ -43,7 +43,7 @@ export const BackgroundTasksPanel: React.FC<{ agent: CurriculumAgent }> = ({ age
   );
 
   return (
-    <aside className="assistant-tasks" aria-label="Background tasks">
+    <aside className="assistant-tasks" data-tour="tasks-panel" aria-label="Background tasks">
       <h2 className="assistant-tasks-title">Background tasks</h2>
       {agent.busy && <p className="assistant-task-now" role="status">{agent.status ?? 'Thinking...'}</p>}
       <ul className="assistant-task-list">{active.map(row)}</ul>

@@ -163,7 +163,7 @@ export const JobArtifactsCard: React.FC<JobArtifactsCardProps> = ({
   const breadcrumbs = currentSubpath ? currentSubpath.split('/').filter(Boolean) : [];
 
   return (
-    <section className="card stack">
+    <section className="card stack" data-tour="job-artifacts">
       <div className="card-header mb-0">
         <div>
           <h2 className="section-title">Outputs</h2>

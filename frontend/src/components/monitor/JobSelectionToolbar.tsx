@@ -29,7 +29,7 @@ export const JobSelectionToolbar: React.FC<JobSelectionToolbarProps> = ({
   };
 
   return (
-    <section className="card card-compact stack-sm">
+    <section className="card card-compact stack-sm" data-tour="job-toolbar">
       <div className="row-wrap" style={{ alignItems: 'flex-end', gap: 'var(--space-4)' }}>
         <div style={{ flex: '2 1 320px' }}>
           <label htmlFor="job-select" className="form-label">Run</label>

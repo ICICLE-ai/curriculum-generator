@@ -65,7 +65,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ agent, cardAgent, onOpenFile
 
   return (
     <div className="assistant-chat">
-      <div className="assistant-log" role="log" aria-live="polite" aria-label="Conversation">
+      <div className="assistant-log" data-tour={`${inputId}-log`} role="log" aria-live="polite" aria-label="Conversation">
         {messages.length === 0 && <p className="muted">{emptyText ?? 'Say hello, or describe the course you want to build, for example "a 6-week plant disease unit for 10th graders".'}</p>}
         {messages.map((m) =>
           m.role === 'event' ? (
@@ -86,6 +86,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ agent, cardAgent, onOpenFile
         <label htmlFor={inputId} className="sr-only">Your message</label>
         <textarea
           id={inputId}
+          data-tour={inputId}
           rows={2}
           value={text}
           placeholder={placeholder ?? 'Type your message. Enter to send, Shift+Enter for a new line.'}

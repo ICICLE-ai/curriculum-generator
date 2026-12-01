@@ -49,19 +49,32 @@ export const TOOL_DEFINITIONS = [
   ),
   fn(
     'set_week_plan',
-    'Replace the whole weekly plan: one module per week, in week order, as many modules as the course has weeks.',
+    'Replace the whole plan. Each module says which week it is in; a week can have several modules (e.g. three 2-day ones), kept in the order given. Weeks are numbered 1 to N, 4-24 weeks.',
     {
       modules: {
         type: 'array',
         minItems: 4,
-        maxItems: 24,
-        // No week field: the order is the week number (setWeekPlan assigns it)
-        items: { type: 'object', properties: moduleProps, required: ['title', 'context', 'difficulty', 'learning_outcomes'] },
+        maxItems: 72,
+        items: { type: 'object', properties: { week, ...moduleProps }, required: ['week', 'title', 'context', 'difficulty', 'learning_outcomes'] },
       },
     },
     ['modules']
   ),
-  fn('edit_week', 'Edit one week of the plan.', { week, patch: { type: 'object', properties: moduleProps } }, ['week', 'patch']),
+  fn(
+    'set_week',
+    "Replace all modules of one existing week, e.g. split it into several shorter modules. Other weeks don't change.",
+    {
+      week,
+      modules: { type: 'array', minItems: 1, maxItems: 6, items: { type: 'object', properties: moduleProps, required: ['title', 'context', 'difficulty', 'learning_outcomes'] } },
+    },
+    ['week', 'modules']
+  ),
+  fn(
+    'edit_week',
+    'Edit one module of the plan.',
+    { week, module: { type: 'integer', minimum: 1, description: 'Which module of that week (1 = first). Needed when the week has several.' }, patch: { type: 'object', properties: moduleProps } },
+    ['week', 'patch']
+  ),
   fn('show_upload_card', 'Show a card where the educator uploads their image dataset.'),
   fn('show_dataset_picker', 'Show a card where the educator picks a dataset they already have.'),
   fn('search_datasets', 'Search Hugging Face for public image-classification datasets. Returns id, downloads, license and gated.', { query: str('Search words, e.g. "plant leaf disease"') }, ['query']),

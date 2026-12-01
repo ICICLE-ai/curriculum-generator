@@ -19,7 +19,7 @@ export const PipelineProgressCard: React.FC<PipelineProgressCardProps> = ({
   statusDescription,
   isActive,
 }) => (
-  <section className="card">
+  <section className="card" data-tour="pipeline-progress">
     <div className="card-header">
       <h2 className="section-title">Stages</h2>
       <span className="muted">Select a stage for details</span>

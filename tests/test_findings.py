@@ -34,7 +34,7 @@ def _f(module, k=1):
 
 def test_ids_and_target_override():
     got = findings.findings_for_week(FakeClient(), "m", REC, "Grade 10")
-    assert [f.id for f in got] == [f"w02-f{k}" for k in range(1, 6)]
+    assert [f.id for f in got] == [f"w02-leaf-f{k}" for k in range(1, 6)]
     assert {f.week for f in got} == {2} and {f.module_id for f in got} == {"leaf"}
     assert [f.target for f in got] == ["slides", "not_editable", "not_editable", "not_editable", "slides"]
 

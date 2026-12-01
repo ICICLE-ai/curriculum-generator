@@ -18,7 +18,7 @@ import {
 } from '../presets';
 import { DEFAULT_LLM_MODELS, generateCurriculumYaml } from '../utils/yamlGenerator';
 import { fieldsTool, useScreenReport } from '../utils/assistant/screen';
-import { DEFAULT_DRAFT, editWeek, setWeekPlan } from '../utils/assistant/draft';
+import { DEFAULT_DRAFT, editWeek, setWeek, setWeekPlan } from '../utils/assistant/draft';
 import { TOOL_DEFINITIONS } from '../utils/assistant/toolDefs';
 import {
   CourseDataSection,
@@ -353,7 +353,7 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
     batchSize: { type: 'integer', minimum: 1, maximum: 256, set: setBatchSize },
     seed: { type: 'integer', minimum: 0, maximum: 2147483647, set: setSeed },
   });
-  const weekTools = TOOL_DEFINITIONS.filter((d) => ['set_week_plan', 'edit_week'].includes(d.function.name));
+  const weekTools = TOOL_DEFINITIONS.filter((d) => ['set_week_plan', 'set_week', 'edit_week'].includes(d.function.name));
   const sectionTool = {
     type: 'function',
     function: {
@@ -373,7 +373,11 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
         return { ok: true };
       }
       // Same validation as the Assistant's week plan, applied to this page's modules
-      const r = name === 'set_week_plan' ? setWeekPlan({ ...DEFAULT_DRAFT, modules }, args.modules) : editWeek({ ...DEFAULT_DRAFT, modules }, Number(args.week), args.patch);
+      const base = { ...DEFAULT_DRAFT, modules };
+      const r =
+        name === 'set_week_plan' ? setWeekPlan(base, args.modules)
+        : name === 'set_week' ? setWeek(base, Number(args.week), args.modules)
+        : editWeek(base, Number(args.week), args.patch, args.module === undefined ? undefined : Number(args.module));
       if (r.ok) {
         setModules(r.draft.modules);
         setActiveSection('modules');
@@ -411,7 +415,7 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
           }}
         />
 
-        <div className="flex-1">
+        <div className="flex-1" data-tour="config-content">
           {/* Section 1: Course & Data (left) + AI Vision Tools (right) */}
           {activeSection === 'project' && (
             <div className="config-two-col">

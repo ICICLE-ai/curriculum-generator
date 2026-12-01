@@ -20,7 +20,7 @@ export const JobIdentitySection: React.FC<JobIdentitySectionProps> = ({
   onChangeJobDescription,
 }) => {
   return (
-    <div className="stack">
+    <div className="stack" data-tour="job-identity">
       <div className="section-title">Run Details</div>
 
       <div className="grid-2">
@@ -36,7 +36,6 @@ export const JobIdentitySection: React.FC<JobIdentitySectionProps> = ({
             placeholder="e.g. skin-cancer-curriculum-run"
             required
           />
-          <div className="form-helper">Shown in Live Monitor and the Tapis jobs list.</div>
         </div>
 
         <div className="form-group">
@@ -49,9 +48,9 @@ export const JobIdentitySection: React.FC<JobIdentitySectionProps> = ({
             value={appId}
             onChange={(e) => onChangeAppId(e.target.value)}
           >
-            <option value="smart-curriculum-designer">smart-curriculum-designer (1.0.0 — Production)</option>
-            <option value="digital-age-edu-test">digital-age-edu-test (1.0.0-dev — Testing)</option>
-            <option value="digital-age-edu">digital-age-edu (1.0.20 — Previous)</option>
+            <option value="smart-curriculum-designer">Production</option>
+            <option value="digital-age-edu-test">Testing</option>
+            <option value="digital-age-edu">Previous</option>
           </select>
         </div>
       </div>
