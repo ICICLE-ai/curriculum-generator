@@ -1,6 +1,6 @@
 // Self-check for the assistant draft helpers: node --experimental-strip-types src/utils/assistant/draft.check.ts
 import assert from 'node:assert/strict';
-import { DEFAULT_DRAFT, WEEKS_MAX, WEEKS_MIN, applyPatch, draftYaml, pipelineLevel, editWeek, missingFields, runName, setDataset, setWeek, setWeekPlan, validateDraft, weekCount } from './draft.ts';
+import { DEFAULT_DRAFT, WEEKS_MAX, WEEKS_MIN, applyPatch, clearReuse, draftYaml, phase1Settings, pipelineLevel, editWeek, missingFields, runName, setDataset, setReuse, setWeek, setWeekPlan, validateDraft, weekCount } from './draft.ts';
 
 const fields = (d: Parameters<typeof missingFields>[0]) => missingFields(d).map((m) => m.field);
 
@@ -110,3 +110,25 @@ assert.equal(runName(DEFAULT_DRAFT, nov29), 'course-1129');
 assert.equal(runName({ ...DEFAULT_DRAFT, jobName: '  My Leaf Run ' }, nov29), 'my-leaf-run');
 assert.ok(runName({ ...DEFAULT_DRAFT, jobName: 'x'.repeat(100) }).length <= 48);
 console.log('draft.check outputs ok');
+
+// reusing an earlier run: its Phase 1 settings come from its YAML, stay locked, and no dataset is asked for
+{
+  const src = { ...d, classificationTask: 'healthy vs diseased', segmentationActive: false, xaiActive: true, domain: 'Plant health' };
+  const got = phase1Settings(draftYaml(src));
+  assert.deepEqual(got, { classificationActive: true, classificationTask: 'healthy vs diseased', segmentationActive: false, segmentationPrompt: '', xaiActive: true, datasetPath: '/data/leaves', domain: 'Plant health' });
+  const hand = phase1Settings(`dataset:\n  root_path: /scratch/x  # images\npipeline:\n  stages:\n    - name: Classification\n      active: false\n      task_type: 'a vs b'\n    - name: 'Segmentation'\n      prompt: leaf\n`);
+  assert.equal(hand.datasetPath, '/scratch/x');
+  assert.equal(hand.classificationActive, false);
+  assert.equal(hand.segmentationActive, true);
+  assert.equal(hand.segmentationPrompt, 'leaf');
+  assert.equal(hand.xaiActive, false);
+  const source = { jobUuid: 'u1', name: 'leaf-disease-course', path: '/scratch/jobs/u1' };
+  const reused = setReuse({ ...d, datasetPath: '' }, source, { ...got, datasetPath: undefined });
+  assert.ok(!fields(reused).includes('datasetPath'));
+  assert.ok(!applyPatch(reused, { classificationTask: 'other' }).ok);
+  assert.ok(!applyPatch(reused, { xaiActive: false }).ok);
+  assert.ok(applyPatch(reused, { subject: 'Biology 2' }).ok);
+  assert.equal(clearReuse(reused).reuseFrom, undefined);
+  assert.ok(applyPatch(clearReuse(reused), { classificationTask: 'other' }).ok);
+  console.log('draft.check reuse ok');
+}

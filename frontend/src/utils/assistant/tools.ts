@@ -142,6 +142,9 @@ export async function executeTool(name: string, args: any, ctx: ToolContext): Pr
     case 'show_dataset_picker':
       ctx.postCard({ kind: 'dataset_picker' });
       return { ok: true, note: 'Card shown. Wait for the educator to pick.' };
+    case 'show_reuse_picker':
+      ctx.postCard({ kind: 'reuse_picker' });
+      return { ok: true, note: 'Card shown. Wait for the educator to pick a run.' };
     case 'propose_submit': {
       const d = ctx.getDraft();
       const missing = missingFields(d);

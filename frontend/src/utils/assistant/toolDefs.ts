@@ -77,6 +77,7 @@ export const TOOL_DEFINITIONS = [
   ),
   fn('show_upload_card', 'Show a card where the educator uploads their image dataset.'),
   fn('show_dataset_picker', 'Show a card where the educator picks a dataset they already have.'),
+  fn('show_reuse_picker', "Show a card where the educator picks an earlier finished run to reuse: the new course skips the image analysis (Phase 1) and is written from that run's results. Its dataset and image tasks then come from that run."),
   fn('search_datasets', 'Search Hugging Face for public image-classification datasets. Returns id, downloads, license and gated.', { query: str('Search words, e.g. "plant leaf disease"') }, ['query']),
   fn(
     'inspect_hf_datasets',

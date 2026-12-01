@@ -8,7 +8,15 @@ import type { RevisionPlan } from './revision';
 export type CodingExperience = '' | 'none' | 'some' | 'comfortable';
 
 /** The config being built in chat. Rendered to YAML with draftYaml(draft) (utils/assistant/draft.ts). */
-export type Draft = ConfigFormData & { jobName: string; codingExperience: CodingExperience };
+/** An earlier finished run whose Phase 1 results (analysed images, masks, checkpoints) a new course reuses. */
+export interface ReuseSource {
+  jobUuid: string;
+  name: string;
+  /** The run's job folder on the cluster; the job copies its Phase 1 outputs from here (CONTENT_BANK_DIR) */
+  path: string;
+}
+
+export type Draft = ConfigFormData & { jobName: string; codingExperience: CodingExperience; reuseFrom?: ReuseSource };
 
 /** Fields the LLM may set through update_draft. datasetPath is deliberately absent: only the upload/picker cards set it. */
 export type DraftPatch = Partial<
@@ -100,6 +108,7 @@ export interface HfDatasetInfo {
 export type Card =
   | { kind: 'upload' }
   | { kind: 'dataset_picker' }
+  | { kind: 'reuse_picker' }
   | { kind: 'changes'; changes: FieldChange[] }
   | { kind: 'week_plan' }
   | { kind: 'review' }

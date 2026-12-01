@@ -1,7 +1,7 @@
 // Draft state helpers for the Curriculum Assistant. Everything the LLM sends goes through applyPatch/setWeekPlan/setWeek/editWeek.
 import { DEFAULT_LLM_MODELS, generateCurriculumYaml } from '../yamlGenerator.ts';
 import schema from '../../data/rootConfigSchema.json' with { type: 'json' };
-import type { CurriculumModule, Draft, FieldChange, MissingField, PatchResult } from './types.ts';
+import type { CurriculumModule, Draft, FieldChange, MissingField, PatchResult, ReuseSource } from './types.ts';
 
 // Pydantic only emits min/max when declared on the Field; config.py enforces 4..24 in a validator, hence the fallbacks
 const weeksSchema = schema.$defs.CurriculumConfig.properties.weeks.anyOf[0] as { minimum?: number; maximum?: number };
@@ -120,6 +120,7 @@ export function applyPatch(d: Draft, patch: unknown): PatchResult {
   const next: Draft = { ...d };
   for (const [k, v] of Object.entries(patch)) {
     if (k === 'datasetPath') errs.push("datasetPath can only be set by the educator's upload or picker");
+    else if (d.reuseFrom && (PHASE1_KEYS as readonly string[]).includes(k)) errs.push(`${k} comes from the reused run ${d.reuseFrom.name} and can't change; to analyse the images differently, the educator stops reusing it on the reuse card`);
     else if (!PATCH_KEYS.has(k)) errs.push(`unknown field "${k}"`);
     else if (k === 'weeks') {
       if (!Number.isInteger(v) || (v as number) < WEEKS_MIN || (v as number) > WEEKS_MAX) errs.push(`weeks must be an integer between ${WEEKS_MIN} and ${WEEKS_MAX}`);
@@ -227,6 +228,47 @@ export function editWeek(d: Draft, week: number, patch: unknown, module?: number
   return { ok: true, draft: { ...d, modules }, errors: [], changes };
 }
 
+/** Draft fields Phase 1 used; a course that reuses a run's Phase 1 results keeps that run's values. */
+export const PHASE1_KEYS = ['datasetPath', 'classificationActive', 'classificationTask', 'segmentationActive', 'segmentationPrompt', 'xaiActive'] as const;
+type Phase1Settings = Partial<Pick<Draft, (typeof PHASE1_KEYS)[number] | 'domain'>>;
+
+/** The Phase 1 settings of a run's YAML, as written by yamlGenerator (and hand-edited files in the same shape). */
+export function phase1Settings(yaml: string): Phase1Settings {
+  const value = (src: string, key: string) => {
+    const m = new RegExp(String.raw`^\s*${key}:[ \t]*(?:"([^"]*)"|'([^']*)'|([^#\n]*?))[ \t]*(?:#.*)?$`, 'm').exec(src);
+    return m ? (m[1] ?? m[2] ?? m[3] ?? '').trim() : undefined;
+  };
+  // Each pipeline stage is a "- name: X" block; the block runs to the next one
+  const stage = (name: string) =>
+    yaml.split(/^\s*-\s+name:/m).slice(1).find((block) => new RegExp(String.raw`^\s*["']?${name}["']?\s*$`).test(block.split('\n')[0]));
+  const active = (block?: string) => Boolean(block && value(block, 'active') !== 'false');
+  const cls = stage('Classification');
+  const seg = stage('Segmentation');
+  const out: Phase1Settings = {
+    classificationActive: active(cls),
+    classificationTask: (cls && value(cls, 'task_type')) || '',
+    segmentationActive: active(seg),
+    segmentationPrompt: (seg && value(seg, 'prompt')) || '',
+    xaiActive: active(stage('VisualXAI')),
+  };
+  const root = value(yaml, 'root_path');
+  if (root) out.datasetPath = root;
+  const domain = value(yaml, 'domain');
+  if (domain) out.domain = domain;
+  return out;
+}
+
+/** Reuse `source`'s Phase 1 results: its settings replace the draft's, and they stay locked while it is reused. */
+export function setReuse(d: Draft, source: ReuseSource, settings: Phase1Settings): Draft {
+  const known = Object.fromEntries(Object.entries(settings).filter(([, v]) => v !== undefined));
+  return { ...d, ...known, domain: d.domain || settings.domain || '', reuseFrom: source };
+}
+
+export function clearReuse(d: Draft): Draft {
+  const { reuseFrom: _r, ...rest } = d;
+  return rest;
+}
+
 export function setDataset(d: Draft, path: string): Draft {
   return { ...d, datasetPath: path };
 }
@@ -260,7 +302,8 @@ export function missingFields(d: Draft): MissingField[] {
       need(m.learning_outcomes.length, `${label}.learning_outcomes`, `${Label} needs at least one learning outcome.`);
     }
   }
-  need(d.datasetPath.trim(), 'datasetPath', 'Which image dataset should the course use? Ask them to upload one or pick an existing one.');
+  // A reused run's images were analysed already; its dataset path is only carried along in the YAML
+  if (!d.reuseFrom) need(d.datasetPath.trim(), 'datasetPath', 'Which image dataset should the course use? Ask them to upload one or pick an existing one.');
   need(d.subject.trim(), 'subject', 'Propose a short subject name for the course and confirm it.');
   if (d.classificationActive) need(d.classificationTask.trim(), 'classificationTask', 'Propose what the image classification task should be and confirm it.');
   if (d.segmentationActive) need(d.segmentationPrompt.trim(), 'segmentationPrompt', 'Propose what the segmentation step should outline in the images and confirm it.');

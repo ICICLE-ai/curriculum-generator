@@ -289,7 +289,7 @@ export const MonitorPage: React.FC<MonitorPageProps> = ({ initialJobId, onOpenFi
         )}
         {!rerunOf.parent_job && rerunOf.content_bank_archive && (
           <p className="muted" style={{ marginTop: 'var(--space-2)' }}>
-            Phase 2 CPU job from archive: <span className="mono">{rerunOf.content_bank_archive}</span>
+            Phase 2 CPU job reusing: <span className="mono">{rerunOf.parent_name || rerunOf.content_bank_archive}</span>
           </p>
         )}
         {childJobs.length > 0 && (

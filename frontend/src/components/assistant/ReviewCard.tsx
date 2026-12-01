@@ -87,6 +87,7 @@ export const ReviewCard: React.FC<{ agent: CurriculumAgent }> = ({ agent }) => {
 
       <Section title="Images and what happens to them">
         <dl className="review-grid">
+          {d.reuseFrom && <Field label="Reused run" value={`${d.reuseFrom.name}: its analysed images are reused, no new image analysis`} />}
           <Field label="Image set" value={d.datasetPath && <span title={d.datasetPath}>{lastPart(d.datasetPath)}</span>} />
           <Field label="Sorting the images" value={d.classificationActive ? d.classificationTask || '' : 'Off'} />
           <Field label="Outlining in each image" value={d.segmentationActive ? d.segmentationPrompt || '' : 'Off'} />
@@ -98,9 +99,12 @@ export const ReviewCard: React.FC<{ agent: CurriculumAgent }> = ({ agent }) => {
         <dl className="review-grid">
           <Field label="Run name" value={runName(d)} />
           <Field label="Results folder" value={d.outputPath && underOutputs(d.outputPath)} />
-          <Field label="Where it runs" value={`SDSC Expanse, one GPU (${DEFAULT_JOB_FIELDS.appId})`} />
+          <Field label="Where it runs" value={`SDSC Expanse, ${d.reuseFrom ? 'CPU only' : 'one GPU'} (${DEFAULT_JOB_FIELDS.appId})`} />
           {/* Run 0461 (2026-11-28): Phase 1 took 43 min, Phase 2 6 h 14 min for 7 modules */}
-          <Field label="How long it usually takes" value="About 45 minutes to analyse the images, then roughly 4 to 7 hours to write the lessons" />
+          <Field
+            label="How long it usually takes"
+            value={d.reuseFrom ? 'No image analysis; roughly 4 to 7 hours to write the lessons' : 'About 45 minutes to analyse the images, then roughly 4 to 7 hours to write the lessons'}
+          />
         </dl>
       </Section>
 

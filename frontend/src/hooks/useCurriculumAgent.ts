@@ -47,6 +47,7 @@ const TOOL_STATUS: Record<string, string> = {
   edit_week: 'Editing a week...',
   list_datasets: 'Looking at your datasets...',
   show_dataset_picker: 'Looking at your datasets...',
+  show_reuse_picker: 'Looking at your earlier runs...',
   show_upload_card: 'Getting the upload ready...',
   inspect_dataset: 'Checking your images...',
   list_jobs: 'Checking your runs...',
@@ -234,11 +235,14 @@ export function useCurriculumAgent(): CurriculumAgent {
 
       const { clusterPath } = await exportConfigToTapis(token, cleanUsername, `${jobName}.yaml`, draftYaml(draft));
       const refresh = await ensureRefreshToken(token);
-      const job = await submitTapisJob(
-        token,
-        buildJobPayload({ ...DEFAULT_JOB_FIELDS, jobName, configFilePath: clusterPath, cleanUsername, selectedArchivePath: '', runMode: 'full' }, refresh)
-      );
-      track({ jobUuid: job.uuid, name: job.name, kind: 'phase1', lastStatus: job.status });
+      const reuse = draft.reuseFrom;
+      const payload = reuse
+        ? // Phase 2 only, on the CPU queue, from the reused run's Phase 1 outputs (the Submit page's "Phase 2 only" settings)
+          buildJobPayload({ ...DEFAULT_JOB_FIELDS, jobName, configFilePath: clusterPath, cleanUsername, selectedArchivePath: reuse.path, runMode: 'cpu_phase2', logicalQueue: 'tapisShared', gpuCount: 0, maxMinutes: 800, bindGpu: '' }, refresh)
+        : buildJobPayload({ ...DEFAULT_JOB_FIELDS, jobName, configFilePath: clusterPath, cleanUsername, selectedArchivePath: '', runMode: 'full' }, refresh);
+      if (reuse) payload.notes = { ...(payload.notes as object), parent_name: reuse.name }; // the Courses page's "From" column
+      const job = await submitTapisJob(token, payload);
+      track({ jobUuid: job.uuid, name: job.name, kind: reuse ? 'phase2' : 'phase1', lastStatus: job.status });
       post({ role: 'assistant', text: 'Your course run has been submitted.', card: { kind: 'job', jobUuid: job.uuid } });
       return job;
     } catch (e) {

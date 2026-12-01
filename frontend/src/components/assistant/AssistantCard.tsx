@@ -1,6 +1,7 @@
 import React from 'react';
 import type { Card, CurriculumAgent } from '../../utils/assistant/types';
 import { UploadCard } from './UploadCard';
+import { ReusePickerCard } from './ReusePickerCard';
 import { DatasetPickerCard } from './DatasetPickerCard';
 import { ChangesCard } from './ChangesCard';
 import { WeekPlanCard } from './WeekPlanCard';
@@ -19,6 +20,7 @@ export const AssistantCard: React.FC<{ card: Card; agent: CurriculumAgent; onOpe
   switch (card.kind) {
     case 'upload': return <UploadCard agent={agent} />;
     case 'dataset_picker': return <DatasetPickerCard agent={agent} />;
+    case 'reuse_picker': return <ReusePickerCard agent={agent} />;
     case 'changes': return <ChangesCard changes={card.changes} />;
     case 'week_plan': return <WeekPlanCard agent={agent} />;
     case 'review': return <ReviewCard agent={agent} />;
