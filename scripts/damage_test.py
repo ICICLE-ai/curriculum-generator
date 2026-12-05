@@ -38,7 +38,8 @@ def main():
     if args.from_run:
         from run_pipeline import _check_refresh_token, stage_phase2_rerun
         _check_refresh_token()
-        stage_phase2_rerun(args.from_run, run_dir, args.config, weeks="failed")  # "failed" keeps the finished weeks
+        stage_phase2_rerun(args.from_run, run_dir, args.config, weeks="failed",  # "failed" keeps the finished weeks
+                           timing_phase="eval")
     execution = config.execution
     configure_model_slots(dict(execution.llm_concurrency or {}))
     client = get_instructor_client(base_url=execution.llm_base_url)

@@ -3,12 +3,15 @@ import re
 import logging
 import shutil
 import threading
+import contextvars
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Any, List, Optional
 
 from pptx import Presentation
 
 from digitalagedu.core.config import LLMModels
+from digitalagedu.core import timing
 from digitalagedu.core.llm import gates
 from digitalagedu.core.llm.ai_setup import ask_code, image_url, llm_kwargs, log_llm
 from digitalagedu.core.llm.generation_trace import now_iso
@@ -147,23 +150,24 @@ class PresentationDesigner:
         prompt = build_lesson_plan_prompt(module, problem_formulation, solution_code, telemetry, artifacts,
                                           educator_requests=educator_requests)
         plan = None
-        # Re-asks at low effort often repeat the same violation until the week is lost (runs 2317, 8728), so one fresh
-        # attempt at high effort comes before giving up; it is slower, but only runs when the week would otherwise fail
-        for effort in (None, "high"):
-            try:
-                plan = self.client.chat.completions.create(
-                    model=self.plan_model,
-                    response_model=LessonPlan,
-                    max_retries=3 if effort is None else 1,  # re-asked when the flow, method depth or code placement is off
-                    max_tokens=65536,
-                    messages=[{"role": "system", "content": LESSON_PLANNER_SYSTEM}, {"role": "user", "content": prompt}],
-                    **llm_kwargs(self.plan_model, effort),
-                )
-                break
-            except Exception as e:
-                logger.warning(f"Lesson planning LLM call encountered error (effort={effort or 'default'}): {e}.")
-                if effort is None:
-                    log_llm("Lesson plan still invalid after re-asks; retrying once from scratch at reasoning_effort=high")
+        with timing.stage("lesson_plan"):
+            # Re-asks at low effort often repeat the same violation until the week is lost (runs 2317, 8728), so one fresh
+            # attempt at high effort comes before giving up; it is slower, but only runs when the week would otherwise fail
+            for effort in (None, "high"):
+                try:
+                    plan = self.client.chat.completions.create(
+                        model=self.plan_model,
+                        response_model=LessonPlan,
+                        max_retries=3 if effort is None else 1,  # re-asked when the flow, method depth or code placement is off
+                        max_tokens=65536,
+                        messages=[{"role": "system", "content": LESSON_PLANNER_SYSTEM}, {"role": "user", "content": prompt}],
+                        **llm_kwargs(self.plan_model, effort),
+                    )
+                    break
+                except Exception as e:
+                    logger.warning(f"Lesson planning LLM call encountered error (effort={effort or 'default'}): {e}.")
+                    if effort is None:
+                        log_llm("Lesson plan still invalid after re-asks; retrying once from scratch at reasoning_effort=high")
         if plan is None:
             return None
         log_llm(f"Lesson plan '{plan.deck_title}': {len(plan.slides)} slides, methods {plan.methods}")
@@ -177,13 +181,16 @@ class PresentationDesigner:
         if not found:
             return
         items = [(get_text(owner, field, i), limit) for owner, field, i, limit in found]
+        started = time.monotonic()
         try:
-            reply = self.client.chat.completions.create(
-                model=self.plan_model, response_model=ShortenedTexts, max_retries=1, max_tokens=32768,
-                messages=[{"role": "system", "content": SHORTEN_SYSTEM}, {"role": "user", "content": build_shorten_prompt(items)}],
-                **llm_kwargs(self.plan_model),
-            )
+            with timing.stage("shorten", texts=len(found)):
+                reply = self.client.chat.completions.create(
+                    model=self.plan_model, response_model=ShortenedTexts, max_retries=1, max_tokens=32768,
+                    messages=[{"role": "system", "content": SHORTEN_SYSTEM}, {"role": "user", "content": build_shorten_prompt(items)}],
+                    **llm_kwargs(self.plan_model),
+                )
         except Exception as err:
+            timing.mark("shorten_failed", time.monotonic() - started, texts=len(found))
             logger.warning(f"Shortening {len(found)} over-long slide texts failed; keeping them whole: {err}")
             return
         fixed = 0
@@ -239,7 +246,8 @@ class PresentationDesigner:
         """Last resort for a slide still crowded after its reviews (the deck's newest slide): rebuilds its content as
         two slides and drops it. The halves are built once, never split again; if either fails, the original stays,
         so no content is lost. Returns what each half kept (repl.kept_slide), or None when the original stays."""
-        halves = self._split_slide(spec)
+        with timing.stage("split", slide=idx):
+            halves = self._split_slide(spec)
         if not halves:
             return None
         log_llm(f"Slide {idx} ('{spec.title}') still crowded after {MAX_SLIDE_REVIEW_ROUNDS} reviews; splitting it in two")
@@ -277,19 +285,21 @@ class PresentationDesigner:
         best = None  # (blocking issues, steps that give that version, its screenshot)
         try:
             while failures < MAX_SLIDE_EXEC_FAILURES:
-                code = ask_code(
-                    self.code_client, self.model_name, messages, f"{label} slide {'edit' if steps else 'code'}",
-                    max_tokens=16384, trace=trace, agent="slide_builder", artifact=artifact,
-                    purpose=purpose, used=used, informed_by=exec_activity,
-                )
+                with timing.stage("edit" if steps else "code"):
+                    code = ask_code(
+                        self.code_client, self.model_name, messages, f"{label} slide {'edit' if steps else 'code'}",
+                        max_tokens=16384, trace=trace, agent="slide_builder", artifact=artifact,
+                        purpose=purpose, used=used, informed_by=exec_activity,
+                    )
                 start = now_iso()
                 fabricated = synthetic_data_issue(code)
-                if fabricated:
-                    success, output_msg = False, fabricated
-                elif steps:
-                    success, output_msg = repl.execute_edit(code, steps)
-                else:
-                    success, output_msg = repl.execute_snippet(code)
+                with timing.stage("exec"):
+                    if fabricated:
+                        success, output_msg = False, fabricated
+                    elif steps:
+                        success, output_msg = repl.execute_edit(code, steps)
+                    else:
+                        success, output_msg = repl.execute_snippet(code)
                 slide_added = len(repl.prs.slides) > slides_before
                 if trace is not None:
                     exec_activity = trace.add_activity(
@@ -310,6 +320,7 @@ class PresentationDesigner:
                         continue
                     return self._keep_best(repl, label, steps, best, speaker_notes)
                 failures += 1
+                timing.mark("slide_attempt_failed", fabricated=bool(fabricated), edit=bool(steps))
                 purpose = "slide_exec_retry"
                 if failures < MAX_SLIDE_EXEC_FAILURES:
                     logger.warning(f"{label} attempt failed ({output_msg}). Retrying with self-healing feedback...")
@@ -349,6 +360,7 @@ class PresentationDesigner:
         whether it is free of overlapping and off-slide elements (False sends it to the split path)."""
         issues, best_steps, shot = best
         if len(best_steps) < len(steps):
+            timing.mark("edit_discarded", edits=len(steps) - len(best_steps))
             log_llm(f"{label}: kept the best version ({len(issues)} fixes open, after {len(best_steps) - 1} edits) "
                     f"instead of the last of {len(steps) - 1} edits")
             repl.restore_slide(best_steps)
@@ -394,14 +406,16 @@ class PresentationDesigner:
         start = now_iso()
         issues = layout_issues(repl.prs.slides[-1])
         polish: List[str] = []
-        shot = self._screenshot_last_slide(repl, label) if self.client is not None else None
+        with timing.stage("render"):
+            shot = self._screenshot_last_slide(repl, label) if self.client is not None else None
         if shot:
             try:
-                review = self.client.chat.completions.create(
-                    model=self.reviewer_model, response_model=SlideReview, max_retries=2, max_tokens=8192,
-                    messages=build_slide_review_messages(label, focus, image_url(shot), [image_url(p) for p in self._recent_shots()]),
-                    **llm_kwargs(self.reviewer_model),
-                )
+                with timing.stage("review"):
+                    review = self.client.chat.completions.create(
+                        model=self.reviewer_model, response_model=SlideReview, max_retries=2, max_tokens=8192,
+                        messages=build_slide_review_messages(label, focus, image_url(shot), [image_url(p) for p in self._recent_shots()]),
+                        **llm_kwargs(self.reviewer_model),
+                    )
                 # Only concrete blocking issues send the slide back: a bare "not acceptable" sent back
                 # "Improve the slide's readability." and every slide was rejected every round (run ab697516)
                 issues += [i for i in review.issues if i.strip()]
@@ -428,6 +442,13 @@ class PresentationDesigner:
         """Builds, reviews and (when still crowded) splits one planned slide in its own scratch deck, on a worker
         thread. Returns what each kept slide needs to be replayed into the real deck: code steps, scope, notes.
         The scratch deck is never saved to output_path; its charts and screenshots get a folder of their own."""
+        with timing.stage("slide", slide=idx, section=spec.section):
+            return self._build_planned_slide_timed(output_path, artifacts, plan, idx, spec, solution_code, telemetry,
+                                                   trace, used)
+
+    def _build_planned_slide_timed(self, output_path: str, artifacts: Dict[str, str], plan: LessonPlan, idx: int,
+                                   spec: LessonSlide, solution_code: str, telemetry: Dict[str, Any], trace,
+                                   used) -> List[Dict[str, Any]]:
         scratch = SlideDeckRepl(output_path, telemetry, solution_code, artifacts=artifacts, asset_subdir=f"s{idx}")
         _, _, prompt = self._prepare_slide_prompt(scratch, spec, plan, idx, solution_code, telemetry)
         label = f"Slide {idx} ('{spec.title}')"
@@ -493,9 +514,10 @@ class PresentationDesigner:
         # ai_setup.MODEL_SLOTS), then replayed here in plan order, so the slowest slide never holds up the rest
         used = [plan_entity] if plan_entity else []
         built = 0
-        with ThreadPoolExecutor(max_workers=SLIDE_WORKERS) as pool:
-            tasks = [pool.submit(self._build_planned_slide, output_path, repl.artifacts, plan, idx, spec,
-                                 solution_code, telemetry, trace, used)
+        with timing.stage("build_slides", slides=len(plan.slides)), ThreadPoolExecutor(max_workers=SLIDE_WORKERS) as pool:
+            # Each task runs in a copy of this context, so its timing stages stay under this week's deck
+            tasks = [pool.submit(contextvars.copy_context().run, self._build_planned_slide, output_path, repl.artifacts,
+                                 plan, idx, spec, solution_code, telemetry, trace, used)
                      for idx, spec in enumerate(plan.slides, 1)]
             for idx, task in enumerate(tasks, 1):
                 count = len(repl.prs.slides)
@@ -508,6 +530,7 @@ class PresentationDesigner:
                     built += 1
                 except Exception as err:
                     # One bad chart used to fail the whole week, whose code was already verified and saved
+                    timing.mark("slide_skipped", slide=idx)
                     logger.warning(f"Skipping plan slide {idx}: {err}")
                     repl._drop_slides_from(count)  # a half-replayed slide
 
@@ -523,7 +546,9 @@ class PresentationDesigner:
         )
         repl.prs.slides[-1].notes_slide.notes_text_frame.text = "\n".join(plan.takeaways)
 
-        if not repl.finalize():
+        with timing.stage("save_deck"):
+            saved = repl.finalize()
+        if not saved:
             logger.warning(f"Presentation deck could not be saved to {output_path}")
             return None
         logger.info(f"Successfully saved 16:9 presentation deck: {output_path} ({os.path.getsize(output_path)} bytes, {len(repl.prs.slides)} slides)")

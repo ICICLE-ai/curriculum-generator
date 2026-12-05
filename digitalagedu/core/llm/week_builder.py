@@ -14,6 +14,7 @@ import traceback
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from digitalagedu.core import timing
 from digitalagedu.core.writer import write_file
 from digitalagedu.core.llm.schemas import Module, ProblemStatementSchema, ValidatedExerciseSchema
 from digitalagedu.core.llm import ai_setup
@@ -142,8 +143,9 @@ def build_week(run: WeekRun, module: Module, prepared_formulation: Optional[Prob
     out = lambda suffix: os.path.join(week_dir, f"{clean_id}_{suffix}")
     result = WeekResult(module.id, module.week, log=out("phase2.log"))
     started = time.monotonic()
+    steps = timing.Steps()  # one timing stage per numbered step below, each ended by the next
 
-    with _week_log(result.log):
+    with _week_log(result.log),             timing.recording(os.path.join(timing.timing_dir(run.output_dir), f"week_{module.week:02d}_{clean_id}.jsonl")),             timing.stage(f"week_{module.week:02d}", module=module.id):
         print(f"\n==================================================")
         print(f"Processing LLM Module: {module.title} (Week {module.week})...")
         print(f"==================================================")
@@ -163,6 +165,7 @@ def build_week(run: WeekRun, module: Module, prepared_formulation: Optional[Prob
                 if revision == 0 and prepared_formulation is not None:
                     problem_formulation = prepared_formulation
                 else:
+                    steps("problem_statement", revision=revision)
                     print(f"0. Agent 0: {'Revising' if revision else 'Formulating'} problem statement & subsystem contracts ({module.id})...")
                     problem_formulation = formulate_problem_statement(
                         module=module,
@@ -204,6 +207,7 @@ def build_week(run: WeekRun, module: Module, prepared_formulation: Optional[Prob
                 gates.run_gate("G1 contract", lambda: gates.contract_gate(problem_formulation), trace)
 
                 # 1. Agent 2 (QA): TDD Step 1 - Generate Unit Tests First from Subsystem Contracts
+                steps("tests", revision=revision)
                 print(f"1. Agent 2 (QA): Writing property-based unit tests for {module.id}...")
                 qa_prompt = build_qa_prompt(module, problem_formulation=problem_formulation, telemetry=telemetry) + fixture_note
                 unit_test = _ask_code(code_client, models.coder, qa_prompt, "unit test file", max_retries=3,
@@ -211,6 +215,7 @@ def build_week(run: WeekRun, module: Module, prepared_formulation: Optional[Prob
                 gates.run_gate("G2 tests", lambda: gates.tests_gate(unit_test, problem_formulation), trace)
 
                 # 2. Agent 1 (Coder): TDD Step 2 - Implement Reference Solution to Pass Unit Tests
+                steps("solution", revision=revision)
                 print(f"2. Agent 1 (Coder): Synthesizing reference solution satisfying unit tests ({module.id})...")
                 exercise_prompt = build_exercise_prompt(
                     module=module,
@@ -224,6 +229,7 @@ def build_week(run: WeekRun, module: Module, prepared_formulation: Optional[Prob
                                           used=[formulation_entity, trace.latest["unit_test"]])
 
                 # 3. Execution Sandbox Verification with escalating self-healing (see self_healing.py)
+                steps("sandbox", revision=revision)
                 print(f"3. Sandbox: Verifying solution against unit tests ({module.id})...")
                 try:
                     success, log, failures, round_escalations, unit_test, solution_code = verify_with_self_healing(
@@ -259,6 +265,7 @@ def build_week(run: WeekRun, module: Module, prepared_formulation: Optional[Prob
             gates.run_gate("G2 tests (verified)", lambda: gates.tests_gate(unit_test, problem_formulation), trace)
 
             # 4. TDD Step 3: Exercise Scaffolding derived from verified solution
+            steps("starter")
             print(f"4. Scaffolding student starter code from verified solution ({module.id})...")
             starter_code = None
             try:
@@ -289,6 +296,7 @@ def build_week(run: WeekRun, module: Module, prepared_formulation: Optional[Prob
                     exercise.starter_code, exercise.solution_code, exercise.unit_test, clean_id, run.artifact_source_dirs), trace)
 
             # 5. Agentic 16:9 Presentation Generation
+            steps("deck")
             print(f"5. Synthesizing domain-grounded presentation deck via Presentation Designer ({module.id})...")
             presentation_payload = build_presentation_payload(
                 module=module,
@@ -313,14 +321,17 @@ def build_week(run: WeekRun, module: Module, prepared_formulation: Optional[Prob
             print(f"  -> Saved all module assets to '{week_dir}/'")
 
             # 6. Student and teacher packs: the files the verified run read, proven to run on their own
+            steps("student_pack")
             print(f"6. Building student pack ({module.id})...")
             build_student_pack(week_dir, run.artifact_source_dirs, accessed, module=module)
+            steps.end()
             result.ok = True
 
         except Exception as mod_err:
             print(f"[ERROR] Failed processing module {module.id} (Week {module.week}): {mod_err}")
             traceback.print_exc()
             result.error = str(mod_err)
+            steps.end(ok=False)
         finally:
             if gates.RECORDS:  # also for a failed week: what the gates saw before it failed
                 write_file(out("gates.json"), lambda f: json.dump(gates.RECORDS, f, indent=2))

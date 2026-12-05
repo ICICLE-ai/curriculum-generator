@@ -6,6 +6,7 @@ import os
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from typing import Optional, List, Dict, Any
 
+from digitalagedu.core import timing
 from digitalagedu.core.config import load_config
 from digitalagedu.core.writer import write_file
 from digitalagedu.core.llm.schemas import Module, SyllabusPlanSchema
@@ -149,12 +150,14 @@ def generate_llm_curriculum(
     # The clients hold the key now; slide code runs in-process (exec), so it must not find it in os.environ
     os.environ.pop("NRP_LLM_API", None)
     os.makedirs(output_dir, exist_ok=True)
+    timing.configure(timing.events_file(output_dir, "phase2"), "phase2")
 
     telemetry = load_phase1_telemetry(telemetry_dir)
     if telemetry:
         print(f"[Telemetry Loaded] Found telemetry from Phase 1 output dir: {telemetry_dir}")
 
-    modules_list = _build_modules(root_config, telemetry, client, models.planner, output_dir)
+    with timing.stage("syllabus"):
+        modules_list = _build_modules(root_config, telemetry, client, models.planner, output_dir)
     if not modules_list:
         print("[WARNING] No curriculum modules could be formulated. Exiting Phase 2.")
         return
@@ -185,10 +188,11 @@ def generate_llm_curriculum(
         print(f"0. Agent 0: Formulating problem statement & subsystem contracts (Week {module.week}: {module.id})...")
         snapshot = list(curriculum_history)
         try:
-            formulation = formulate_problem_statement(
-                module=module, telemetry=telemetry, client=client, model_name=models.planner,
-                curriculum_history=snapshot, revision_feedback=None, fixture_note=run.fixture_note,
-            )
+            with timing.stage("problem_statement", week=module.week, module=module.id):
+                formulation = formulate_problem_statement(
+                    module=module, telemetry=telemetry, client=client, model_name=models.planner,
+                    curriculum_history=snapshot, revision_feedback=None, fixture_note=run.fixture_note,
+                )
         except Exception as err:
             print(f"  -> Notice: Week {module.week}'s problem statement failed here ({err}); its worker retries it")
             formulation = None
@@ -228,37 +232,40 @@ def generate_llm_curriculum(
         if module.id not in prepared:  # finished in the run being rerun: counted as done, with its saved lineage
             collect(finished_week(module, finished[module.id.replace("-", "_")]))
 
-    if workers == 1:
-        for module in todo:
-            print(f"[Week {module.week}] started: {module.title}")
-            collect(build_week(run, module, *prepared[module.id]))
-    else:
-        worker_run = run.for_worker()  # each worker builds its own clients
-        with ProcessPoolExecutor(max_workers=workers, mp_context=mp_ctx, initializer=init_worker,
-                                 initargs=(dict(ai_setup.MODEL_SLOTS),)) as pool:
-            futures = {}
+    with timing.stage("build_weeks", weeks=len(todo), workers=workers):
+        if workers == 1:
             for module in todo:
                 print(f"[Week {module.week}] started: {module.title}")
-                futures[pool.submit(build_week, worker_run, module, *prepared[module.id])] = module
-            for future in as_completed(futures):
-                module = futures[future]
-                try:
-                    collect(future.result())
-                except Exception as err:  # the worker process itself died, e.g. out of memory
-                    collect(WeekResult(module.id, module.week, error=f"worker crashed: {err!r}"))
+                collect(build_week(run, module, *prepared[module.id]))
+        else:
+            worker_run = run.for_worker()  # each worker builds its own clients
+            with ProcessPoolExecutor(max_workers=workers, mp_context=mp_ctx, initializer=init_worker,
+                                     initargs=(dict(ai_setup.MODEL_SLOTS),)) as pool:
+                futures = {}
+                for module in todo:
+                    print(f"[Week {module.week}] started: {module.title}")
+                    futures[pool.submit(build_week, worker_run, module, *prepared[module.id])] = module
+                for future in as_completed(futures):
+                    module = futures[future]
+                    try:
+                        collect(future.result())
+                    except Exception as err:  # the worker process itself died, e.g. out of memory
+                        collect(WeekResult(module.id, module.week, error=f"worker crashed: {err!r}"))
 
     # Stage C: provenance and the run's verdict, written only here in the parent
-    write_file(os.path.join(output_dir, "requirements.txt"), lambda f: f.write(STUDENT_REQUIREMENTS))
+    with timing.stage("provenance"):
+        write_file(os.path.join(output_dir, "requirements.txt"), lambda f: f.write(STUDENT_REQUIREMENTS))
 
-    write_index(output_dir, modules_list)  # exercises/student_packs.json, for the app's download list
+        write_index(output_dir, modules_list)  # exercises/student_packs.json, for the app's download list
 
-    # Reconcile provenance.json with LLM Agent 0 evaluated artifact bindings; only completed modules are recorded
-    lineage.reconcile_module_bindings(
-        telemetry_dir, {r.module_id.replace("-", "_"): r.source_arts for r in results if r.ok})
+        # Reconcile provenance.json with LLM Agent 0 evaluated artifact bindings; only completed modules are recorded
+        lineage.reconcile_module_bindings(
+            telemetry_dir, {r.module_id.replace("-", "_"): r.source_arts for r in results if r.ok})
 
     failed_modules = [f"{r.module_id} (Week {r.week}): {r.error}" for r in sorted(results, key=lambda r: r.week)
                       if not r.ok]  # a failed week doesn't stop the others; the run still fails at the end
     _pedagogy_eval(root_config, output_dir, telemetry_dir, client)
+    timing.write_summary(output_dir)  # also before a failed run raises: where its time went
     if failed_modules:
         raise RuntimeError(f"Phase 2 finished with {len(failed_modules)} of {len(modules_list)} module(s) failed:\n"
                            + "\n".join(failed_modules))

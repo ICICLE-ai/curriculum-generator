@@ -6,6 +6,7 @@ import threading
 import traceback
 from typing import Dict, Any, List, Optional, Tuple
 
+from digitalagedu.core import timing
 from digitalagedu.core.llm import slide_kit
 from digitalagedu.core.llm.sandbox import clean_code_snippet
 from digitalagedu.core.writer import retry_eio
@@ -274,7 +275,7 @@ class SlideDeckRepl:
                     raise RuntimeError(f"Could not rebuild the slide from its code (step {i + 1}): {message}")
 
     def execute_snippet(self, code_snippet: str, auto_build: bool = True) -> Tuple[bool, str]:
-        with EXEC_LOCK:
+        with timing.waited(EXEC_LOCK, "exec_lock_wait"):
             self._bind_globals()
             return self._run_snippet(code_snippet, auto_build)
 

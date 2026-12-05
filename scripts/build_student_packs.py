@@ -29,7 +29,8 @@ def main():
     run_dir = args.run_dir or config.output.directory
     if args.from_run:
         from run_pipeline import stage_phase2_rerun
-        stage_phase2_rerun(args.from_run, run_dir, args.config, weeks="failed")  # "failed" keeps the finished weeks
+        stage_phase2_rerun(args.from_run, run_dir, args.config, weeks="failed",  # "failed" keeps the finished weeks
+                           timing_phase="packs")
     exercises = os.path.join(run_dir, "exercises")
     # The syllabus is only read here (it was copied with the finished weeks); the client is never called
     modules = {m.id.replace("-", "_"): m for m in _build_modules(config, {}, None, "", exercises)}

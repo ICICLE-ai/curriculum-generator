@@ -81,7 +81,16 @@ def _resolve_phase1_source(source_dir, output_dir):
     raise RuntimeError(f"Phase 1 didn't finish in {source_dir}: no {', '.join(PHASE1_MARKERS)} found")
 
 
-def stage_phase2_rerun(source_dir, output_dir, config_path, weeks="failed", dest_dir=".", unlock_config=False):
+def stage_phase2_rerun(source_dir, output_dir, config_path, weeks="failed", dest_dir=".", unlock_config=False,
+                       timing_phase="phase2"):
+    """_stage_phase2_rerun, timed as copy_run in the new run's timing file for `timing_phase`."""
+    from digitalagedu.core import timing
+    exercises = os.path.join(dest_dir, os.path.normpath(output_dir), "exercises")
+    with timing.recording(timing.events_file(exercises, timing_phase), timing_phase), timing.stage("copy_run"):
+        return _stage_phase2_rerun(source_dir, output_dir, config_path, weeks, dest_dir, unlock_config)
+
+
+def _stage_phase2_rerun(source_dir, output_dir, config_path, weeks="failed", dest_dir=".", unlock_config=False):
     """Copies a finished run's Phase 1 outputs into dest_dir (the new job's working directory) for Phase 2.
     Copied, not pointed at: generated code reads ./<output_dir>/... relative paths, and Phase 2 rewrites
     provenance.json, which must stay untouched in the original run.
@@ -195,7 +204,13 @@ def _run_phase3(config_path, output_dir, from_run, plan):
     src_ex = os.path.join(_resolve_phase1_source(from_run, output_dir)[0], "exercises")
     ex = os.path.join(output_dir, "exercises")
     revise.copy_evaluation(src_ex, ex)
-    revise.revise_run(ex, output_dir, load_config(config_path), plan, client, code_client)
+    from digitalagedu.core import timing
+    with timing.recording(timing.events_file(ex, "phase3"), "phase3"):
+        try:
+            with timing.stage("revise"):
+                revise.revise_run(ex, output_dir, load_config(config_path), plan, client, code_client)
+        finally:
+            timing.write_summary(ex)
 
 
 def run_pipeline(config_path, phase="all", from_run=None, weeks="failed", from_bank=None, revision_plan=None):
@@ -211,7 +226,7 @@ def run_pipeline(config_path, phase="all", from_run=None, weeks="failed", from_b
         from digitalagedu.core.eval.revision_types import RevisionPlan
         plan = RevisionPlan.model_validate_json(revision_plan)  # a bad plan fails now, not after staging
         _check_refresh_token()
-        stage_phase2_rerun(from_run, output_dir, config_path, "failed")  # keeps only the finished weeks
+        stage_phase2_rerun(from_run, output_dir, config_path, "failed", timing_phase="phase3")  # keeps only the finished weeks
     elif from_run:
         if phase not in ["2", "llm"]:
             raise ValueError("--from-run reruns Phase 2 only; pass --phase 2")

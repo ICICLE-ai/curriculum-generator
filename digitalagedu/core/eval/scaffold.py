@@ -2,6 +2,7 @@
 order (the order a student works through them), and runs the week's tests after each. Good scaffolding unlocks tests
 gradually: none pass on the bare starter, each step unlocks some, and all pass once every stub is filled. No LLM."""
 import ast
+import os
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 

@@ -11,6 +11,7 @@ import os
 import re
 from typing import Any, Dict, List, Optional
 
+from digitalagedu.core import timing
 from digitalagedu.core.llm.ai_setup import ask_code, llm_kwargs
 from digitalagedu.core.llm.context import build_system_prompt
 from digitalagedu.core.llm.generation_trace import GenerationTrace, attribute_failures, condense_log, now_iso, signature
@@ -184,8 +185,9 @@ def verify_with_self_healing(client, code_client, model_name: str, module: Any, 
     def run_once(heal_round: int):
         start = now_iso()
         run_accessed: List[str] = []
-        success, log = run_in_sandbox(solution_code, unit_test, module_id=module.id, artifact_sources=artifact_source_dirs,
-                                      **({"accessed": run_accessed} if accessed is not None else {}))
+        with timing.stage("sandbox_run", round=heal_round):
+            success, log = run_in_sandbox(solution_code, unit_test, module_id=module.id, artifact_sources=artifact_source_dirs,
+                                          **({"accessed": run_accessed} if accessed is not None else {}))
         if accessed is not None:
             accessed[:] = run_accessed
         failures = [] if success else attribute_failures(log, contract, unit_test, solution_code)
@@ -232,10 +234,11 @@ def verify_with_self_healing(client, code_client, model_name: str, module: Any, 
         stuck = [f for f in failures if carried(f) and level.get(signature(f)) == 1]
         if stuck:
             escalate(heal_round, 2, "arbiter", "failure survived a repair aimed at its side", stuck, run)
-            verdict, verdict_entity = arbitrate(
-                client, arbiter_model or model_name, problem_formulation, unit_test, solution_code, stuck, trace,
-                used=[log_entity, trace.latest["unit_test"], trace.latest["solution"]], fixture_note=fixture_note,
-            )
+            with timing.stage("arbiter", round=heal_round):
+                verdict, verdict_entity = arbitrate(
+                    client, arbiter_model or model_name, problem_formulation, unit_test, solution_code, stuck, trace,
+                    used=[log_entity, trace.latest["unit_test"], trace.latest["solution"]], fixture_note=fixture_note,
+                )
             for f in stuck:
                 level[signature(f)] = 2
                 verdicts[signature(f)] = (verdict, verdict_entity)
@@ -249,42 +252,44 @@ def verify_with_self_healing(client, code_client, model_name: str, module: Any, 
         if to_fix["solution"]:
             kinds = sorted({f["kind"] for f in to_fix["solution"]})
             escalate(heal_round, max(level[signature(f)] for f in to_fix["solution"]), "agent1_coder", f"kinds: {', '.join(kinds)}", to_fix["solution"], run)
-            solution_code = ask_code(code_client, model_name, [
-                {"role": "system", "content": build_system_prompt()},
-                {"role": "user", "content": (
-                    f"{exercise_prompt}\n\n"
-                    f"--- CURRENT UNIT TESTS (authoritative; they replace any tests quoted above) ---\n```python\n{unit_test}\n```\n\n"
-                    f"--- YOUR PREVIOUS SOLUTION ---\n```python\n{solution_code}\n```\n\n"
-                    f"--- PREVIOUS SANDBOX EXECUTION FAILURE LOG ---\n{condense_log(log)}\n\n"
-                    f"--- FAILURES ATTRIBUTED TO YOUR SOLUTION ---\n{format_failures(to_fix['solution'], hint_context)}\n\n"
-                    + "".join(f"{d}\n\n" for d in directives["solution"]) +
-                    f"CRITICAL FIX DIRECTIVE:\n"
-                    f"Your previous solution failed during execution. Fix the errors above, changing only what the "
-                    f"failures require and keeping the passing functions unchanged:\n"
-                    f"1. Explicitly import all used libraries and functions at the top.\n"
-                    f"2. Load authentic workflow artifacts from disk fixtures.\n"
-                    f"3. Ensure all subsystem component signatures and return types match the unit test expectations.\n"
-                    f"Return the complete, working solution."
-                )},
-            ], "reference solution", trace=trace, agent="agent1_coder", artifact="solution",
-                purpose="repair", used=evidence["solution"], informed_by=run)
+            with timing.stage("repair_solution", round=heal_round):
+                solution_code = ask_code(code_client, model_name, [
+                    {"role": "system", "content": build_system_prompt()},
+                    {"role": "user", "content": (
+                        f"{exercise_prompt}\n\n"
+                        f"--- CURRENT UNIT TESTS (authoritative; they replace any tests quoted above) ---\n```python\n{unit_test}\n```\n\n"
+                        f"--- YOUR PREVIOUS SOLUTION ---\n```python\n{solution_code}\n```\n\n"
+                        f"--- PREVIOUS SANDBOX EXECUTION FAILURE LOG ---\n{condense_log(log)}\n\n"
+                        f"--- FAILURES ATTRIBUTED TO YOUR SOLUTION ---\n{format_failures(to_fix['solution'], hint_context)}\n\n"
+                        + "".join(f"{d}\n\n" for d in directives["solution"]) +
+                        f"CRITICAL FIX DIRECTIVE:\n"
+                        f"Your previous solution failed during execution. Fix the errors above, changing only what the "
+                        f"failures require and keeping the passing functions unchanged:\n"
+                        f"1. Explicitly import all used libraries and functions at the top.\n"
+                        f"2. Load authentic workflow artifacts from disk fixtures.\n"
+                        f"3. Ensure all subsystem component signatures and return types match the unit test expectations.\n"
+                        f"Return the complete, working solution."
+                    )},
+                ], "reference solution", trace=trace, agent="agent1_coder", artifact="solution",
+                    purpose="repair", used=evidence["solution"], informed_by=run)
         if to_fix["test"]:
             kinds = sorted({f["kind"] for f in to_fix["test"]})
             escalate(heal_round, max(level[signature(f)] for f in to_fix["test"]), "agent2_qa", f"kinds: {', '.join(kinds)}", to_fix["test"], run)
-            unit_test = ask_code(code_client, model_name, [
-                {"role": "system", "content": build_system_prompt()},
-                {"role": "user", "content": (
-                    f"{qa_prompt}\n\n"
-                    f"--- REFERENCE SOLUTION CODE ---\n{solution_code}\n\n"
-                    f"--- YOUR PREVIOUS TEST FILE ---\n```python\n{unit_test}\n```\n\n"
-                    f"--- PREVIOUS SANDBOX VERIFICATION LOG ---\n{condense_log(log)}\n\n"
-                    f"--- FAILURES ATTRIBUTED TO YOUR TEST FILE ---\n{format_failures(to_fix['test'], hint_context)}\n\n"
-                    + "".join(f"{d}\n\n" for d in directives["test"]) +
-                    f"Fix only the failing tests listed above and keep the other tests unchanged, so the file properly "
-                    f"asserts the solution without syntax or assertion errors."
-                )},
-            ], "unit test file", trace=trace, agent="agent2_qa", artifact="unit_test",
-                purpose="repair", used=evidence["test"], informed_by=run)
+            with timing.stage("repair_tests", round=heal_round):
+                unit_test = ask_code(code_client, model_name, [
+                    {"role": "system", "content": build_system_prompt()},
+                    {"role": "user", "content": (
+                        f"{qa_prompt}\n\n"
+                        f"--- REFERENCE SOLUTION CODE ---\n{solution_code}\n\n"
+                        f"--- YOUR PREVIOUS TEST FILE ---\n```python\n{unit_test}\n```\n\n"
+                        f"--- PREVIOUS SANDBOX VERIFICATION LOG ---\n{condense_log(log)}\n\n"
+                        f"--- FAILURES ATTRIBUTED TO YOUR TEST FILE ---\n{format_failures(to_fix['test'], hint_context)}\n\n"
+                        + "".join(f"{d}\n\n" for d in directives["test"]) +
+                        f"Fix only the failing tests listed above and keep the other tests unchanged, so the file properly "
+                        f"asserts the solution without syntax or assertion errors."
+                    )},
+                ], "unit test file", trace=trace, agent="agent2_qa", artifact="unit_test",
+                    purpose="repair", used=evidence["test"], informed_by=run)
         previous = {signature(f) for f in failures}
         success, log, failures, run, log_entity = verify(heal_round)
 
