@@ -16,6 +16,8 @@ interface UserTokenMenuCardProps {
   copiedAccess: boolean;
   copiedRefresh: boolean;
   token: string | null;
+  /** Token was delivered by Tapis UI via cookie: the host owns the session. */
+  isCookieSession: boolean;
   onGenerateRefreshToken: () => void;
   onRenewAccessToken: () => void;
   onCopyAccess: () => void;
@@ -37,6 +39,7 @@ export const UserTokenMenuCard: React.FC<UserTokenMenuCardProps> = ({
   copiedAccess,
   copiedRefresh,
   token,
+  isCookieSession,
   onGenerateRefreshToken,
   onRenewAccessToken,
   onCopyAccess,
@@ -119,15 +122,22 @@ export const UserTokenMenuCard: React.FC<UserTokenMenuCardProps> = ({
         </div>
       </div>
 
+      {/* Embedded sessions are owned by Tapis UI: logging out here would last only until the next cookie check */}
       <div className="token-menu-footer">
-        <button
-          type="button"
-          className="btn btn-danger btn-sm btn-full"
-          onClick={onLogout}
-        >
-          <LogOut size={14} aria-hidden="true" />
-          <span>Log Out</span>
-        </button>
+        {isCookieSession ? (
+          <p className="muted" style={{ margin: 0, textAlign: 'center' }}>
+            Signed in through Tapis UI. Sign out from Tapis UI to end this session.
+          </p>
+        ) : (
+          <button
+            type="button"
+            className="btn btn-danger btn-sm btn-full"
+            onClick={onLogout}
+          >
+            <LogOut size={14} aria-hidden="true" />
+            <span>Log Out</span>
+          </button>
+        )}
       </div>
     </div>
   );

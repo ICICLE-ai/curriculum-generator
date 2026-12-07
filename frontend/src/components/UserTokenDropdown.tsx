@@ -7,6 +7,7 @@ import {
   setStoredToken,
   setStoredRefreshToken,
   clearStoredTokens,
+  getTokenSource,
 } from '../utils/storage';
 import { getTapisApiUrl } from '../services/tapis';
 import { UserTokenMenuCard } from './navbar';
@@ -21,6 +22,7 @@ export const UserTokenDropdown: React.FC<UserTokenDropdownProps> = ({ onLogout }
   const [refreshToken, setRefreshToken] = useState<string | null>(getStoredRefreshToken());
   const [decodedInfo, setDecodedInfo] = useState<DecodedTapisJWT | null>(null);
   const [decodedRefresh, setDecodedRefresh] = useState<DecodedTapisJWT | null>(null);
+  const [isCookieSession, setIsCookieSession] = useState<boolean>(getTokenSource() === 'cookie');
 
   const [copiedAccess, setCopiedAccess] = useState<boolean>(false);
   const [copiedRefresh, setCopiedRefresh] = useState<boolean>(false);
@@ -38,6 +40,7 @@ export const UserTokenDropdown: React.FC<UserTokenDropdownProps> = ({ onLogout }
 
       setToken(activeAccess);
       setRefreshToken(activeRefresh);
+      setIsCookieSession(getTokenSource() === 'cookie');
       setDecodedInfo(activeAccess ? parseJwt(activeAccess) : null);
       setDecodedRefresh(activeRefresh ? parseJwt(activeRefresh) : null);
     };
@@ -225,6 +228,7 @@ export const UserTokenDropdown: React.FC<UserTokenDropdownProps> = ({ onLogout }
           copiedAccess={copiedAccess}
           copiedRefresh={copiedRefresh}
           token={token}
+          isCookieSession={isCookieSession}
           onGenerateRefreshToken={handleGenerateRefreshToken}
           onRenewAccessToken={handleRenewAccessToken}
           onCopyAccess={handleCopyAccess}

@@ -67,7 +67,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     setIsGenerating(true);
 
     try {
-      const resp = await fetch(getTapisApiUrl('/v3/tokens'), {
+      // Password grant lives on the Authenticator's OAuth2 endpoint; /v3/tokens is the Tokens service, which
+      // now rejects requests without an X-Tapis-Token ("No Tapis access token found in the request.")
+      const resp = await fetch(getTapisApiUrl('/v3/oauth2/tokens'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
