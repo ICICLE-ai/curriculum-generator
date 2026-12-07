@@ -126,7 +126,7 @@ export const UserTokenMenuCard: React.FC<UserTokenMenuCardProps> = ({
       <div className="token-menu-footer">
         {isCookieSession ? (
           <p className="muted" style={{ margin: 0, textAlign: 'center' }}>
-            Signed in through Tapis UI. Sign out from Tapis UI to end this session.
+            Signed in through Tapis. Close the browser to sign out.
           </p>
         ) : (
           <button

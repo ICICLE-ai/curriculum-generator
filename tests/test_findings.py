@@ -2,6 +2,8 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from digitalagedu.core.eval import findings, run
 from digitalagedu.core.eval.findings import FindingDraft, FindingsReply
 from digitalagedu.core.eval.revision_types import Finding
@@ -26,6 +28,12 @@ class FakeClient:
 
 REC = {"status": "ok", "week": 2, "module_id": "leaf", "objectives": ["Explain X"],
        "judge": [{"scores": {"level_fit": {"score": 2, "evidence": "too hard"}}}]}
+
+
+@pytest.fixture(autouse=True)
+def _judge_answers(monkeypatch):
+    """The fake clients here answer only the evaluators' own calls, not the judge probe."""
+    monkeypatch.setattr(run, "_working_judge", lambda client, model, log: model)
 
 
 def _f(module, k=1):

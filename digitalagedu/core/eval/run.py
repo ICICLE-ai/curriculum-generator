@@ -7,8 +7,11 @@ import traceback
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence
 
+from pydantic import BaseModel
+
 from digitalagedu.core import timing
 from digitalagedu.core.eval import bloom, findings, judge, scaffold, sim_learner
+from digitalagedu.core.eval.llm import structured
 from digitalagedu.core.eval.load import list_finished_weeks, load_week, render_slides
 from digitalagedu.core.llm.telemetry import build_telemetry_prompt_summary, load_phase1_telemetry
 from digitalagedu.core.writer import write_file
@@ -113,6 +116,31 @@ def evaluate_week(module_dir: str, out_dir: str, client, model: str, run_facts: 
     return rec
 
 
+# Takes images and wrote none of the week (glm-5 code, qwen3 slides, deepseek plans); it did review the slides while
+# they were built, so its scores lean kinder than kimi's
+FALLBACK_JUDGE = "gemma"
+
+
+class _Ping(BaseModel):
+    ok: bool
+
+
+def _working_judge(client, model: str, log) -> str:
+    """`model` if it answers, else FALLBACK_JUDGE for the whole run (one judge per run keeps its scores comparable).
+    kimi answered 503 for 8+ hours on 2026-12-06 and the run finished "Done" with every score missing; with no
+    working judge this raises, so the job fails visibly and can be rerun."""
+    for candidate in dict.fromkeys((model, FALLBACK_JUDGE)):
+        try:
+            structured(client, candidate, _Ping, "Reply with ok=true.", "ping")
+        except Exception as err:
+            log(f"{candidate} is not answering: {err!r}")
+            continue
+        if candidate != model:
+            log(f"Judging this run with {candidate} instead of {model}; its scores aren't comparable with {model}'s")
+        return candidate
+    raise RuntimeError(f"No judge model answers ({model}, {FALLBACK_JUDGE}); rerun the evaluation later")
+
+
 def _write_findings(out_dir: str, scored: List[Dict[str, Any]], root_config: Any, client, student_level: str, log) -> None:
     """Findings use the planner model, not the judge, so they don't just echo the judge's view. Never raises."""
     try:
@@ -148,6 +176,7 @@ def _evaluate_run(exercises_dir: str, telemetry_dir: Optional[str], root_config:
     student_level = root_config.curriculum.level
     rubric = judge.load_rubric()
     weeks = list_finished_weeks(exercises_dir)
+    model = _working_judge(client, model, log)
     log(f"Scoring {len(weeks)} finished week(s) with {model}, repeat={repeat}, budget={budget_minutes or 'none'} min")
 
     started, rows, scored = time.monotonic(), [], []

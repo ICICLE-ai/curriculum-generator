@@ -42,10 +42,11 @@ class LLMModels(BaseModel):
     # sees slide screenshots, so it must accept images (glm-5 does not). gemma, not deepseek: ~2x faster (median 43 vs
     # 86 s) and the same final decision on 82% of 50 slides in the review test (job af5759b7, scripts/vlm_review_test)
     slide_reviewer: str = "gemma"
-    # concept plan + slide code and edits. deepseek streamed ~57 tok/s vs glm-5's 5-12 in run leaf-disease-course-p2
-    # (Dec 1 2026), and glm-5 is capped at 4 requests run-wide. qwen3-small wrote buggy chart code and ignored length
-    # limits. If deepseek's slides are worse, reverting to glm-5 is this one line (dev/plans/slide_speedup_plan.md).
-    slides: str = "deepseek-v4-flash"
+    # slide code and edits. qwen3-small since Dec 7 2026: NRP moved it to Qwen3.8-27B, which streamed 126 tok/s (deepseek
+    # 48) with images and sat nearly idle while deepseek ran ~96 requests. Switched without an A/B test (schedule): the
+    # older qwen3-small wrote buggy chart code and ignored length limits, so if decks get worse, revert to
+    # "deepseek-v4-flash" (Dec 5 benchmark: deck 40-50 min/week)
+    slides: str = "qwen3-small"
     # Pedagogy-eval pilot judge, quiz writer and simulated learner: a third family (neither glm-5 nor deepseek, whose
     # work it scores) that accepts images. shortcut: unverified that NRP serves "kimi" with images; check on HPC first
     judge: str = "kimi"

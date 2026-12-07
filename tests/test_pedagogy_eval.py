@@ -9,9 +9,17 @@ import pytest
 from digitalagedu.core.eval import bloom, load, run, schemas, sim_learner
 from digitalagedu.core.llm import main
 
+REAL_WORKING_JUDGE = run._working_judge  # before the autouse stub replaces it
+
 LEVELS = ["remember", "apply", "analyze", "create"]
 STRUCT = {"test_name": "test_shape", "quoted_assert": "assert x.shape == (2,)", "checks_only_structure": True}
 VALUE = {"test_name": "test_value", "quoted_assert": "assert f(1) == 2", "checks_only_structure": False}
+
+
+@pytest.fixture(autouse=True)
+def _judge_answers(monkeypatch):
+    """The fake clients here answer only the evaluators' own calls, not the judge probe."""
+    monkeypatch.setattr(run, "_working_judge", lambda client, model, log: model)
 
 
 def test_bloom_flags_split_gaps_from_untestable_and_catch_structure_only_tests():
@@ -160,3 +168,21 @@ def test_structured_retries_a_reply_cut_off_at_max_tokens():
     with pytest.raises(IncompleteOutputException):
         llm.structured(client, "m", object, "sys", "hi")
     assert len(calls) == llm.RUNAWAY_RETRIES + 1
+
+
+
+def test_working_judge_falls_back_then_raises(monkeypatch):
+    up = set()
+    def fake_structured(client, model, *a, **k):
+        if model not in up:
+            raise RuntimeError("Error code: 503")
+    monkeypatch.setattr(run, "structured", fake_structured)
+    logs = []
+    up.update({"kimi", run.FALLBACK_JUDGE})
+    assert REAL_WORKING_JUDGE(None, "kimi", logs.append) == "kimi" and not logs
+    up.discard("kimi")
+    assert REAL_WORKING_JUDGE(None, "kimi", logs.append) == run.FALLBACK_JUDGE
+    assert any("instead of kimi" in m for m in logs)
+    up.clear()
+    with pytest.raises(RuntimeError, match="No judge model answers"):
+        REAL_WORKING_JUDGE(None, "kimi", logs.append)

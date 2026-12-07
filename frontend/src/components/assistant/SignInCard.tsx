@@ -10,7 +10,7 @@ export const SignInCard: React.FC = () => {
       <strong>Your session has expired</strong>
       <p className="muted mb-0">
         {fromTapisUi
-          ? 'Sign in to Tapis UI again, then reload this page. Your conversation will still be here.'
+          ? 'Reload this page to sign in to Tapis again. Your conversation will still be here.'
           : 'Please sign in again. Your conversation will still be here.'}
       </p>
       <div>
