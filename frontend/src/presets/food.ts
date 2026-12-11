@@ -5,7 +5,7 @@ export const foodPreset: CurriculumPreset = {
   label: 'Food & Nutrition Image AI (K-12)',
   domain: 'Food Science & Everyday AI',
   contextStatement: 'recognizing different meals and food items from photos to estimate portions and nutrition',
-  datasetPath: 'shared/smart_curriculum_designer_datasets/food_dataset_10k',
+  datasetPath: 'curricullum_designer/food_dataset_10k',
   datasetFolder: 'food_dataset_10k',
   outputPath: './outputs',
   subject: 'Foundations of Visual AI: Food Recognition',

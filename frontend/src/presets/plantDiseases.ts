@@ -5,7 +5,7 @@ export const plantDiseasesPreset: CurriculumPreset = {
   label: 'Crop Leaf Disease Detection (K-12)',
   domain: 'Agricultural Science & Environmental STEM',
   contextStatement: 'using computer vision to spot healthy vs. diseased crop leaves from farm photos',
-  datasetPath: 'shared/smart_curriculum_designer_datasets/plant_dataset',
+  datasetPath: 'curricullum_designer/plant_dataset',
   datasetFolder: 'plant_dataset',
   outputPath: './outputs',
   subject: 'Intro to AI in Agriculture: Plant Health Lab',

@@ -215,7 +215,7 @@ export const DatasetUploader: React.FC<DatasetUploaderProps> = ({
                     className="mono"
                     value={datasetPath}
                     onChange={(e) => onChangeDatasetPath(e.target.value)}
-                    placeholder="/scratch/shared/smart_curriculum_designer_datasets/..."
+                    placeholder="/expanse/lustre/scratch/harvest/temp_project/curricullum_designer/..."
                   />
                   <div className="form-helper">
                     Raw filesystem path on the HPC execution cluster.

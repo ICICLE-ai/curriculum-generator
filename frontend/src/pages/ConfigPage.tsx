@@ -6,6 +6,7 @@ import { getStoredToken } from '../utils/storage';
 import { parseJwt } from '../utils/jwt';
 import { cleanTapisUsername } from '../utils/format';
 import {
+  EXPANSE_SHARED_DATASETS_DIR,
   fetchAvailableDatasets,
   fetchSystemRootDir,
   type TapisDatasetItem,
@@ -149,7 +150,7 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
       if (matched) {
         dynamicDatasetPath = matched.clusterPath;
       } else if (systemRootDir) {
-        dynamicDatasetPath = `${systemRootDir}shared/smart_curriculum_designer_datasets/${preset.datasetFolder}`;
+        dynamicDatasetPath = `${systemRootDir}${EXPANSE_SHARED_DATASETS_DIR}/${preset.datasetFolder}`;
       }
     }
     setDatasetPath(dynamicDatasetPath);

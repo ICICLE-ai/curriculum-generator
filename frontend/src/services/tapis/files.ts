@@ -5,7 +5,8 @@ import type { TapisFileItem, TapisDatasetItem, TapisSystem } from './types';
 export const TAPIS_CONFIGS_DIR = 'smart_curriculum_designer_configs';
 export const TAPIS_DATASETS_DIR = 'smart_curriculum_designer_datasets';
 export const TAPIS_ARCHIVES_DIR = 'smart_curriculum_designer_archives';
-const EXPANSE_SHARED_DATASETS_DIR = 'shared/smart_curriculum_designer_datasets';
+// The shared preset datasets (plant, food, skin); moved from shared/smart_curriculum_designer_datasets in Dec 2026
+export const EXPANSE_SHARED_DATASETS_DIR = 'curricullum_designer';
 
 const cachedSystemRootDir: Record<string, string> = {};
 

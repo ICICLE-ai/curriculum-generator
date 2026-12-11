@@ -5,7 +5,7 @@ export const skinCancerPreset: CurriculumPreset = {
   label: 'Skin Lesion Diagnostics (K-12)',
   domain: 'Medical Imaging & Health Science',
   contextStatement: 'learning how computer vision can help tell benign and malignant skin lesions apart from photos',
-  datasetPath: '/expanse/lustre/scratch/harvest/temp_project/shared/smart_curriculum_designer_datasets/skin_cancer_dataset',
+  datasetPath: '/expanse/lustre/scratch/harvest/temp_project/curricullum_designer/skin_cancer_dataset',
   datasetFolder: 'skin_cancer_dataset',
   outputPath: './outputs',
   subject: 'Intro to AI in Healthcare: Skin Lesion Detection',

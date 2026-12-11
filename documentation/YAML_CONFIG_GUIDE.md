@@ -101,7 +101,7 @@ project:
 # Dataset Settings
 # ================
 dataset:
-  root_path: "/expanse/lustre/scratch/harvest/temp_project/shared/smart_curriculum_designer_datasets/plant_dataset"
+  root_path: "/expanse/lustre/scratch/harvest/temp_project/curricullum_designer/plant_dataset"
 
 # ================
 # Output Directory
