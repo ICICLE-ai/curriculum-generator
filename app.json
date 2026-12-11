@@ -8,7 +8,7 @@
     "runtimeOptions": [
         "SINGULARITY_RUN"
     ],
-    "containerImage": "docker://jassehxia/digital-age-edu@sha256:b22538ca1f56c22d84bfdb14a423f3f51dce823864752b3983f7f32bc5d44f31",
+    "containerImage": "docker://jassehxia/digital-age-edu@sha256:307e57c52315b0d44d57099b2c7c2beadc906684cfe4150829b3705fd3444697",
     "jobAttributes": {
         "description": "Run the AI pipeline using a provided YAML configuration.",
         "execSystemId": "expanse-tapis-static",

@@ -1,22 +1,25 @@
 import React, { useState, useEffect } from 'react';
 import { GraduationCap } from 'lucide-react';
 import { parseJwt, type DecodedTapisJWT } from '../utils/jwt';
-import { setStoredToken } from '../utils/storage';
-import { TokenLoginForm } from '../components/login';
+import { setStoredToken, setStoredRefreshToken } from '../utils/storage';
+import { getTapisApiUrl } from '../services/tapis';
+import { TokenLoginForm, CredentialsLoginForm } from '../components/login';
 import { ThemeToggle } from '../components/ThemeToggle';
 
 interface LoginPageProps {
   onLoginSuccess: (token: string) => void;
 }
 
-// The deployed site sits behind the pod's Tapis login, which hands the app its token in a cookie; the local dev server
-// gets no cookie, so there you paste a token instead
-const IS_LOCAL = typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location.hostname);
-
 export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
   const [tokenInput, setTokenInput] = useState<string>('');
   const [decodedInfo, setDecodedInfo] = useState<DecodedTapisJWT | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [showGenerator, setShowGenerator] = useState<boolean>(false);
+  const [username, setUsername] = useState<string>('');
+  const [password, setPassword] = useState<string>('');
+  const [isGenerating, setIsGenerating] = useState<boolean>(false);
+  const [genError, setGenError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!tokenInput.trim()) {
@@ -58,6 +61,54 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     onLoginSuccess(tokenInput.trim());
   };
 
+  const handleGenerateToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setGenError(null);
+    setIsGenerating(true);
+
+    try {
+      // Password grant lives on the Authenticator's OAuth2 endpoint; /v3/tokens is the Tokens service, which
+      // now rejects requests without an X-Tapis-Token ("No Tapis access token found in the request.")
+      const resp = await fetch(getTapisApiUrl('/v3/oauth2/tokens'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: username.trim(),
+          password,
+          grant_type: 'password',
+          access_token_ttl_utc: 14400,
+          generate_refresh_token: true,
+          refresh_token_ttl_utc: 2592000,
+        }),
+      });
+
+      if (!resp.ok) {
+        const errorText = await resp.text();
+        throw new Error(`Authentication failed (${resp.status}): ${errorText}`);
+      }
+
+      const resJson = await resp.json();
+      const newAccess = resJson?.result?.access_token?.access_token;
+      const newRefresh = resJson?.result?.refresh_token?.refresh_token;
+
+      if (!newAccess) {
+        throw new Error('Response did not contain an access_token.');
+      }
+
+      setTokenInput(newAccess);
+      setStoredToken(newAccess);
+      if (newRefresh) {
+        setStoredRefreshToken(newRefresh);
+      }
+
+      onLoginSuccess(newAccess);
+    } catch (err: unknown) {
+      setGenError(err instanceof Error ? err.message : 'Unknown generation error occurred.');
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
   return (
     <div className="login-shell">
       <ThemeToggle className="login-theme-toggle" />
@@ -68,24 +119,29 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
           </div>
           <h1 className="page-title">Smart Curriculum Designer</h1>
           <p className="muted">
-            {IS_LOCAL ? 'Local development: paste a Tapis access token.' : 'Your Tapis session has ended. Sign in again to continue.'}
+            Sign in with your ICICLE Tapis session or institutional CILogon token.
           </p>
         </div>
 
-        {IS_LOCAL ? (
-          <TokenLoginForm
-            tokenInput={tokenInput}
-            setTokenInput={setTokenInput}
-            decodedInfo={decodedInfo}
-            errorMsg={errorMsg}
-            onSubmit={handleConnect}
-          />
-        ) : (
-          // reloading sends the browser through the pod's Tapis login, which sets a fresh cookie
-          <button type="button" className="btn btn-primary btn-full" onClick={() => window.location.reload()}>
-            Sign in with Tapis
-          </button>
-        )}
+        <TokenLoginForm
+          tokenInput={tokenInput}
+          setTokenInput={setTokenInput}
+          decodedInfo={decodedInfo}
+          errorMsg={errorMsg}
+          onSubmit={handleConnect}
+        />
+
+        <CredentialsLoginForm
+          showGenerator={showGenerator}
+          setShowGenerator={setShowGenerator}
+          username={username}
+          setUsername={setUsername}
+          password={password}
+          setPassword={setPassword}
+          isGenerating={isGenerating}
+          genError={genError}
+          onSubmit={handleGenerateToken}
+        />
       </div>
     </div>
   );

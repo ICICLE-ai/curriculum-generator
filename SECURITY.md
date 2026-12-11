@@ -10,7 +10,7 @@ Do not open a public issue for a suspected vulnerability or exposure of credenti
 
 - Security contact: **Jason Seh <seh.1@osu.edu>**
 - Security contact: **Hari Subramoni <subramoni.1@osu.edu>**
-- Backup contact: **[GitHub private security advisory](https://github.com/ICICLE-ai/smart_labeler/security/advisories/new)**
+- Backup contact: **[GitHub private security advisory](https://github.com/ICICLE-ai/curriculum-generator/security/advisories/new)**
 
 Include a concise description, affected version or commit, reproduction steps when safe to provide, potential impact, and any suggested mitigation.
 

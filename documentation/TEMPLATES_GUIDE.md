@@ -1,6 +1,6 @@
 # Curriculum Modules Guide
 
-Smart Curriculum Designer builds your course one week (one **module**) at a time. There is no fixed catalogue of modules: every week is written for your subject, your learning outcomes and the results of your own run on your own images. This guide explains what you get for each week, how it is produced and checked, and how to describe weeks so the result matches what you want to teach.
+Smart Curriculum Designer builds your course one **module** at a time; a week can hold one module or several. There is no fixed catalogue of modules: every week is written for your subject, your learning outcomes and the results of your own run on your own images. This guide explains what you get for each week, how it is produced and checked, and how to describe weeks so the result matches what you want to teach.
 
 ## Table of Contents
 1. [What Each Week Contains](#what-each-week-contains)
@@ -9,12 +9,13 @@ Smart Curriculum Designer builds your course one week (one **module**) at a time
 4. [Writing Good Weeks](#writing-good-weeks)
 5. [Built-in Presets](#built-in-presets)
 6. [Using a Week in Class](#using-a-week-in-class)
+7. [Lesson Review](#lesson-review)
 
 ---
 
 ## What Each Week Contains
 
-Each week has its own folder, `exercises/Week_{xx}/{module}/`:
+Each module has its own folder, `exercises/Week_{xx}/{module}/`:
 
 | File | For | What it is |
 | --- | --- | --- |
@@ -76,24 +77,22 @@ If you leave the weekly plan empty (and the topic fields blank), the AI plans a 
 
 ## Built-in Presets
 
-The portal includes three ready-made courses to start from or adapt:
+The portal includes three ready-made 3-week courses (7 modules each) to start from or adapt. All three use the same plan: Python basics, then NumPy, Pandas and PyTorch on the course's images, then a classifier and a segmentation lab.
 
-**Crop Leaf Disease Detection** (agricultural crop health, PlantVillage images)
-1. Agricultural Imaging & Foliar Symptom Exploration
-2. Handcrafted Morphological Descriptors & Baseline Classifiers
-3. Self-Supervised Feature Embeddings with DINOv2
-4. Zero-Shot Foliar Lesion Segmentation with SAM
+**Crop Leaf Disease Detection (K-12)** (agricultural science, PlantVillage images)
+- **Week 1:** Python Basics: Variables, Lists & Loops; Python Basics: Functions, Dictionaries & Paths
+- **Week 2:** NumPy: Leaf Images as Pixel Arrays; Pandas: Crop Dataset Tables & Balance; PyTorch: Tensors & Simple Linear Layers
+- **Week 3:** Crop Disease Classifier with DINOv2 Features; Measuring Leaf Damage with SAM
 
-**Skin Lesion Diagnostics** (dermatology)
-1. NumPy Basics & Lesion Image Arrays
-2. Pandas Diagnostic Analytics & Visualizations
-3. PyTorch Lesion Classification Head
-4. Interactive Lesion Outlining with SAM
+**Skin Lesion Diagnostics (K-12)** (medical imaging, ISIC images)
+- **Week 1:** Python Basics: Variables, Lists & Loops; Python Basics: Functions, Dictionaries & Paths
+- **Week 2:** NumPy: Images as Pixel Arrays; Pandas: Dataset Tables & Class Balance; PyTorch: Tensors & Simple Linear Layers
+- **Week 3:** Skin Lesion Classifier with DINOv2 Features; Lesion Border Outlining with SAM
 
-**Culinary Dish Categorization** (food images)
-1. Food Dataset Exploration & Color Profiling
-2. PyTorch Deep Classifier for Dish Types
-3. Portion Boundary Outlining with Foundation Models
+**Food & Nutrition Image AI (K-12)** (food science, Food-101 images)
+- **Week 1:** Python Basics: Variables, Lists & Loops; Python Basics: Functions, Dictionaries & Paths
+- **Week 2:** NumPy: Food Photos as Pixel Arrays; Pandas: Meal Dataset Tables & Balance; PyTorch: Tensors & Simple Linear Layers
+- **Week 3:** Meal Classifier with DINOv2 Features; Portion Outlining with SAM
 
 ---
 
@@ -102,8 +101,25 @@ The portal includes three ready-made courses to start from or adapt:
 A suggested flow for one week:
 
 1. **Present** the slides; the speaker notes carry the explanation for each slide.
-2. **Hand out** `{module}_overview.md`, `{module}_exercise.py`, `{module}_test.py` and the course's `requirements.txt`, together with the run's data files the exercise reads (from your output folder: `results.csv`, `run_summary.json`, `class_mapping.json` and the `images/` folder). Students keep them all in one folder.
+2. **Hand out** the module's **student pack** (on the **Courses** page, or `{module}_student_pack.zip` in its folder). It holds the overview, starter code, tests, slides, `requirements.txt`, a README, and exactly the data files from your run that the exercise reads, already in the right folders. Each pack was checked by running its tests in a clean folder before it was kept.
 3. **Students work through the milestones**, running `python -m pytest {module}_test.py` to check their progress. Tests fail until the matching milestone is complete.
-4. **Review** with `{module}_solution.py`. To run the tests against it, change `{module}_exercise` to `{module}_solution` in the test file's import lines.
+4. **Review** with the **teacher pack** (`{module}_teacher_pack.zip`), which adds `{module}_solution.py`. Its README shows how to run the tests against the solution.
 
 Read each week's handout and slides before teaching: the materials are AI-generated and checked by tests and reviewers, but you know your students and your subject best.
+
+---
+
+## Lesson Review
+
+After the weeks are built, a separate job reviews every finished week. It only reports: it never changes the materials or the run's result. Its results are in `exercises/evaluation/`.
+
+- **Rubric scores (1–5):** an AI judge reads each week's handout, code, tests and slide screenshots and scores six things: how much an instructor would need to change, technical accuracy, fit for the student level, whether the tests assess the learning objectives, use of the run's real data, and whether a student could complete the exercise.
+- **Learning objectives:** each objective's level (Bloom's taxonomy) and which tests check it.
+- **Step-by-step check:** the starter code is filled in from the solution one function at a time, to confirm the tests unlock gradually as a student works.
+- **Simulated learner:** a quiz written from the objectives is taken before and after reading the slides; a higher second score means the slides taught what the week set out to teach.
+
+The judge is `kimi` by default. If it is not answering when the review starts, `gemma` is used instead and the log says so. Scores from the two are not directly comparable, and `gemma` tends to score more kindly because it also reviewed the slides while they were built.
+
+The results come back as plain-English findings (`findings.json`), which the **Assistant** shows you. For each finding you can accept, edit or dismiss it; accepted findings can be sent as a revision, which runs as a new job and never changes the original run.
+
+Treat the review as a second opinion, not a grade: it is AI-generated, like the materials it reviews.
