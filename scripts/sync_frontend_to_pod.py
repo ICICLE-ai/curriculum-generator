@@ -2,6 +2,7 @@ import os
 import sys
 import base64
 import argparse
+import time
 from tapipy.tapis import Tapis
 
 def load_env():
@@ -38,12 +39,21 @@ def main():
 
     t = Tapis(base_url="https://icicleai.tapis.io", jwt=jwt_token)
 
+    def exec_cmd(commands):
+        # The Pods API answers some commands with a 500 and succeeds when they're rerun; each command here is safe to
+        # repeat except a base64 append, which is why a file is rewritten from scratch if any of its chunks fail
+        for attempt in range(1, 5):
+            try:
+                return t.pods.exec_pod_commands(pod_id=pod_id, commands=commands)
+            except Exception as err:
+                if attempt == 4:
+                    raise
+                print(f"    [WARN] Pods API error ({type(err).__name__}); retrying ({attempt}/3)...")
+                time.sleep(5 * attempt)
+
     # 1. Ensure directory structure
     print("[INFO] Creating target directories inside pod...")
-    t.pods.exec_pod_commands(
-        pod_id=pod_id,
-        commands=["mkdir", "-p", "/usr/share/nginx/html/assets"]
-    )
+    exec_cmd(["mkdir", "-p", "/usr/share/nginx/html/assets"])
 
     # 2. Upload each file directly via base64 in chunks
     for root, _, files in os.walk(DIST_DIR):
@@ -56,52 +66,38 @@ def main():
             with open(local_path, "rb") as f:
                 content = f.read()
 
-            # Truncate / create destination file
-            t.pods.exec_pod_commands(
-                pod_id=pod_id,
-                commands=["sh", "-c", f"> {dest_path}"]
-            )
-
-            # Write in 40KB base64 chunks
+            # Truncate, append 40KB base64 chunks, then compare sizes: a retried append may have run twice
             chunk_size = 40000
-            for i in range(0, len(content), chunk_size):
-                chunk = content[i:i + chunk_size]
-                b64 = base64.b64encode(chunk).decode("ascii")
-                cmd = f"echo '{b64}' | base64 -d >> {dest_path}"
-                t.pods.exec_pod_commands(
-                    pod_id=pod_id,
-                    commands=["sh", "-c", cmd]
-                )
+            for attempt in range(1, 4):
+                exec_cmd(["sh", "-c", f"> {dest_path}"])
+                for i in range(0, len(content), chunk_size):
+                    b64 = base64.b64encode(content[i:i + chunk_size]).decode("ascii")
+                    exec_cmd(["sh", "-c", f"echo '{b64}' | base64 -d >> {dest_path}"])
+                res = exec_cmd(["sh", "-c", f"wc -c < {dest_path}"])
+                size = "".join(getattr(r, "stdout", "") for r in getattr(res, "execution_results", [])).strip()
+                if size == str(len(content)):
+                    break
+                print(f"    [WARN] {rel_path} is {size} bytes on the pod, expected {len(content)}; rewriting")
+            else:
+                raise RuntimeError(f"{rel_path} kept arriving with the wrong size")
 
             # Fix permissions
-            t.pods.exec_pod_commands(
-                pod_id=pod_id,
-                commands=["chmod", "644", dest_path]
-            )
+            exec_cmd(["chmod", "644", dest_path])
             print(f"    [SUCCESS] {rel_path} ({len(content)} bytes)")
 
     # 3. Fix directory traversal permissions
-    t.pods.exec_pod_commands(
-        pod_id=pod_id,
-        commands=["chmod", "-R", "755", "/usr/share/nginx/html"]
-    )
+    exec_cmd(["chmod", "-R", "755", "/usr/share/nginx/html"])
 
     # 4. nginx config is left alone: scripts/setup_nginx_proxy.py owns it (web app, /v3/ and the LLM proxy).
     # Rewriting it here removed the LLM proxy on 2026-11-12.
 
     # 5. Verify directory contents
-    res = t.pods.exec_pod_commands(
-        pod_id=pod_id,
-        commands=["ls", "-la", "/usr/share/nginx/html"]
-    )
+    res = exec_cmd(["ls", "-la", "/usr/share/nginx/html"])
     print("\n[VERIFICATION] /usr/share/nginx/html contents:")
     for result in getattr(res, "execution_results", []):
         print(getattr(result, "stdout", result))
 
-    res_assets = t.pods.exec_pod_commands(
-        pod_id=pod_id,
-        commands=["ls", "-la", "/usr/share/nginx/html/assets"]
-    )
+    res_assets = exec_cmd(["ls", "-la", "/usr/share/nginx/html/assets"])
     print("[VERIFICATION] /usr/share/nginx/html/assets contents:")
     for result in getattr(res_assets, "execution_results", []):
         print(getattr(result, "stdout", result))

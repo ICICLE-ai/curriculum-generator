@@ -52,7 +52,7 @@ export const CONFIG_FIELD_GUIDE: Record<string, FieldGuideEntry> = {
     detailedDescription:
       'This tells the system where to find the collection of images your students will learn from. To help the computer understand the categories, organize your images into separate folders named after each category.\n\nExample Folder Layout:\n  my_dataset/\n    |_ healthy_crops/\n    |_ diseased_crops/\n    |_ weeds/\n\nEnsure this path points to a valid folder path on your system.',
     recommendation: 'Use the shared folder path provided by your system administrator or university cluster manager.',
-    example: 'root_path: "/scratch/shared/smart_curriculum_designer_datasets/skin_cancer_dataset"',
+    example: 'root_path: "/expanse/lustre/scratch/harvest/temp_project/curricullum_designer/skin_cancer_dataset"',
   },
   'output.directory': {
     key: 'output.directory',
@@ -160,8 +160,8 @@ export const CONFIG_FIELD_GUIDE: Record<string, FieldGuideEntry> = {
     category: 'Execution',
     summary: 'The language models that draft your syllabus, coding exercises, tests, and slides, one per role.',
     detailedDescription:
-      'These run on the NRP managed LLM service, so no job GPU is spent on them. Each role can use a different model:\n• Planner designs the syllabus and the exercise contracts (Agent 0).\n• Coder writes the unit tests, reference solutions, starter code, and repairs (Agents 1 and 2).\n• Arbiter decides whether the test or the solution is wrong when they keep disagreeing.\n• Slides plans and draws the presentation deck.\n• Slide reviewer looks at a screenshot of each slide and sends fixes back; it must be a model that accepts images (not GLM-5).',
-    recommendation: 'Keep the defaults: DeepSeek V4.1 Flash plans and arbitrates, GLM-5 writes the code and builds the slides, DeepSeek reviews slide screenshots. Only roles you change are written to the YAML; the rest use the defaults.',
+      'These run on the NRP managed LLM service, so no job GPU is spent on them. Each role can use a different model:\n• Planner designs the syllabus and the exercise contracts (Agent 0).\n• Coder writes the unit tests, reference solutions, starter code, and repairs (Agents 1 and 2).\n• Arbiter decides whether the test or the solution is wrong when they keep disagreeing.\n• Slides plans and draws the presentation deck.\n• Slide reviewer looks at a screenshot of each slide and sends fixes back; it must be a model that accepts images (not GLM-5).\n• Pedagogy judge (shown when Pedagogy Evaluation is on) scores the finished weeks; it must accept images and should be neither DeepSeek nor GLM-5, so it never grades its own work.',
+    recommendation: 'Keep the defaults: DeepSeek V4.1 Flash plans and arbitrates, GLM-5 writes the code, DeepSeek writes the slides and Gemma reviews their screenshots. Only roles you change are written to the YAML; the rest use the defaults.',
     example: 'llm_models:\n  coder: "kimi"',
   },
   'curriculum.subject': {

@@ -1,9 +1,12 @@
 import { getTapisApiUrl, getTapisHeaders } from './client';
-import type { TapisFileItem, TapisDatasetItem } from './types';
+import { cleanTapisUsername, sanitizeTapisName } from '../../utils/format';
+import type { TapisFileItem, TapisDatasetItem, TapisSystem } from './types';
 
 export const TAPIS_CONFIGS_DIR = 'smart_curriculum_designer_configs';
 export const TAPIS_DATASETS_DIR = 'smart_curriculum_designer_datasets';
-export const EXPANSE_SHARED_DATASETS_DIR = 'shared/smart_curriculum_designer_datasets';
+export const TAPIS_ARCHIVES_DIR = 'smart_curriculum_designer_archives';
+// The shared preset datasets (plant, food, skin); moved from shared/smart_curriculum_designer_datasets in Dec 2026
+export const EXPANSE_SHARED_DATASETS_DIR = 'curricullum_designer';
 
 const cachedSystemRootDir: Record<string, string> = {};
 
@@ -49,7 +52,7 @@ export async function fetchUserConfigFiles(
 ): Promise<TapisFileItem[]> {
   try {
     const rootDir = await fetchSystemRootDir(token, systemId);
-    const cleanUser = username.includes('@') ? username.split('@')[0] : username;
+    const cleanUser = cleanTapisUsername(username);
     
     // First try user's smart_curriculum_designer_configs folder
     const configsFolderUrl = getTapisApiUrl(`/v3/files/ops/${systemId}/users/${cleanUser}/${TAPIS_CONFIGS_DIR}`);
@@ -109,7 +112,7 @@ export async function exportConfigToTapis(
   const rootDir = await fetchSystemRootDir(token, systemId);
 
   // Ensure clean filename ending in .yaml
-  let safeName = filename.trim().replace(/[^a-zA-Z0-9_\-.]/g, '_');
+  let safeName = sanitizeTapisName(filename);
   if (!safeName.endsWith('.yaml') && !safeName.endsWith('.yml')) {
     safeName += '.yaml';
   }
@@ -122,16 +125,20 @@ export async function exportConfigToTapis(
   const targetPath = `users/${cleanUser}/${TAPIS_CONFIGS_DIR}/${safeName}`;
   const uploadUrl = getTapisApiUrl(`/v3/files/ops/${systemId}/${targetPath}`);
 
-  const resp = await fetch(uploadUrl, {
-    method: 'POST',
-    headers: {
-      'X-Tapis-Token': token.trim(),
-    },
-    body: formData,
-  });
+  const upload = () => fetch(uploadUrl, { method: 'POST', headers: { 'X-Tapis-Token': token.trim() }, body: formData });
+  let resp = await upload();
+  // Tapis sometimes can't open its SSH session to Expanse (500 SSH_POOL_UNABLE_TO_ESTABLISH_SESSION, 2026-11-28) and
+  // the same upload works seconds later; it overwrites the same path, so one retry is safe
+  if (resp.status >= 500) {
+    await new Promise((r) => setTimeout(r, 3000));
+    resp = await upload();
+  }
 
   if (!resp.ok) {
     const errorText = await resp.text();
+    if (resp.status >= 500) {
+      throw new Error('The cluster storage is not responding right now. Please try again in a minute.');
+    }
     throw new Error(`Failed to upload config to Tapis (${resp.status}): ${errorText}`);
   }
 
@@ -140,6 +147,58 @@ export async function exportConfigToTapis(
     path: targetPath,
     clusterPath,
   };
+}
+
+/**
+ * Fetch archived Phase 1 job directories from the user's smart_curriculum_designer_archives folder.
+ */
+export async function fetchUserPhase1Archives(
+  token: string,
+  username: string,
+  systemId = 'expanse-tapis-static'
+): Promise<TapisFileItem[]> {
+  try {
+    const cleanUser = cleanTapisUsername(username);
+    if (!cleanUser || cleanUser === 'Authorized User') return [];
+
+    const rootDir = await fetchSystemRootDir(token, systemId);
+    const archivesUrl = getTapisApiUrl(
+      `/v3/files/ops/${systemId}/users/${cleanUser}/${TAPIS_ARCHIVES_DIR}`
+    );
+    const resp = await fetch(archivesUrl, {
+      method: 'GET',
+      headers: getTapisHeaders(token),
+    });
+
+    if (!resp.ok) {
+      return [];
+    }
+
+    const data = await resp.json();
+    const items: any[] = data.result || [];
+    return items
+      .filter((f) => f.type === 'dir')
+      .map((f) => {
+        const cleanPath = (f.path || '').replace(/^\/+/, '');
+        return {
+          name: f.name,
+          path: f.path,
+          clusterPath: rootDir ? `${rootDir}${cleanPath}` : `/${cleanPath}`,
+          size: f.size,
+          lastModified: f.lastModified,
+          type: f.type,
+        };
+      })
+      .sort((a, b) => {
+        const timeA = a.lastModified ? Date.parse(a.lastModified) : 0;
+        const timeB = b.lastModified ? Date.parse(b.lastModified) : 0;
+        if (timeA !== timeB) return timeB - timeA;
+        return a.name.localeCompare(b.name);
+      });
+  } catch (err) {
+    console.warn('[Tapis] Could not fetch user Phase 1 archives:', err);
+    return [];
+  }
 }
 
 /**
@@ -159,7 +218,7 @@ export async function fetchAvailableDatasets(
     const url = getTapisApiUrl(`/v3/files/ops/${systemId}/${EXPANSE_SHARED_DATASETS_DIR}`);
     const resp = await fetch(url, {
       method: 'GET',
-      headers: getHeaders(token),
+      headers: getTapisHeaders(token),
     });
     if (resp.ok) {
       const data = await resp.json();
@@ -184,13 +243,13 @@ export async function fetchAvailableDatasets(
 
   // 2. Scan user's smart_curriculum_designer_datasets folder first
   if (username && username !== 'Authorized User') {
-    const cleanUser = username.includes('@') ? username.split('@')[0] : username;
+    const cleanUser = cleanTapisUsername(username);
     
     try {
       const userDatasetsUrl = getTapisApiUrl(`/v3/files/ops/${systemId}/users/${cleanUser}/${TAPIS_DATASETS_DIR}`);
       const resp = await fetch(userDatasetsUrl, {
         method: 'GET',
-        headers: getHeaders(token),
+        headers: getTapisHeaders(token),
       });
       if (resp.ok) {
         const data = await resp.json();
@@ -216,7 +275,7 @@ export async function fetchAvailableDatasets(
       const url = getTapisApiUrl(`/v3/files/ops/${systemId}/users/${cleanUser}`);
       const resp = await fetch(url, {
         method: 'GET',
-        headers: getHeaders(token),
+        headers: getTapisHeaders(token),
       });
       if (resp.ok) {
         const data = await resp.json();
@@ -225,6 +284,7 @@ export async function fetchAvailableDatasets(
             item.type === 'dir' &&
             item.name !== TAPIS_DATASETS_DIR &&
             item.name !== TAPIS_CONFIGS_DIR &&
+            item.name !== TAPIS_ARCHIVES_DIR &&
             (item.name.toLowerCase().includes('data') || item.name.toLowerCase().includes('dataset'))
           ) {
             const cleanItemPath = (item.path || '').replace(/^\/+/, '');
@@ -247,54 +307,81 @@ export async function fetchAvailableDatasets(
   return datasets;
 }
 
-function getHeaders(token: string) {
-  return getTapisHeaders(token);
-}
-
 /**
- * Upload a local dataset archive file (.zip, .tar.gz, etc.) directly into the user's
- * smart_curriculum_designer_datasets folder in Tapis storage.
+ * List all enabled Tapis systems visible to the current user.
  */
-export async function uploadDatasetFileToTapis(
-  token: string,
-  username: string,
-  file: File,
-  customName?: string,
-  systemId = 'expanse-tapis-static'
-): Promise<{ path: string; clusterPath: string; filename: string }> {
-  const cleanUser = username.includes('@') ? username.split('@')[0] : username;
-  const rootDir = await fetchSystemRootDir(token, systemId);
-
-  let safeName = (customName || file.name).trim().replace(/[^a-zA-Z0-9_\-.]/g, '_');
-  if (!safeName) {
-    safeName = `dataset_${Date.now()}.zip`;
-  }
-
-  const formData = new FormData();
-  formData.append('file', file, safeName);
-
-  const targetPath = `users/${cleanUser}/${TAPIS_DATASETS_DIR}/${safeName}`;
-  const uploadUrl = getTapisApiUrl(`/v3/files/ops/${systemId}/${targetPath}`);
-
-  const resp = await fetch(uploadUrl, {
-    method: 'POST',
-    headers: {
-      'X-Tapis-Token': token.trim(),
-    },
-    body: formData,
+export async function fetchAccessibleSystems(token: string): Promise<TapisSystem[]> {
+  const url = getTapisApiUrl(
+    '/v3/systems?listType=ALL&select=id,host,systemType,rootDir,canExec,enabled,owner'
+  );
+  const resp = await fetch(url, {
+    method: 'GET',
+    headers: getTapisHeaders(token),
   });
 
   if (!resp.ok) {
-    const errorText = await resp.text();
-    throw new Error(`Failed to upload dataset file (${resp.status}): ${errorText}`);
+    const errText = await resp.text().catch(() => '');
+    throw new Error(`Failed to fetch Tapis systems (${resp.status}): ${errText}`);
   }
 
-  const clusterPath = rootDir ? `${rootDir}${targetPath}` : `/${targetPath}`;
-  return {
-    path: targetPath,
-    clusterPath,
-    filename: safeName,
-  };
+  const data = await resp.json();
+  const systems: TapisSystem[] = (data.result || []).filter(
+    (s: TapisSystem) => s.enabled !== false
+  );
+  return systems.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/**
+ * List files and directories at a given path on any accessible Tapis system.
+ */
+export async function listSystemFiles(
+  token: string,
+  systemId: string,
+  subpath = ''
+): Promise<TapisFileItem[]> {
+  const cleanSubpath = subpath
+    .split('/')
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+
+  const urlPath = cleanSubpath
+    ? `/v3/files/ops/${encodeURIComponent(systemId)}/${cleanSubpath}`
+    : `/v3/files/ops/${encodeURIComponent(systemId)}/`;
+
+  const resp = await fetch(getTapisApiUrl(urlPath), {
+    method: 'GET',
+    headers: getTapisHeaders(token),
+  });
+
+  if (!resp.ok) {
+    if (resp.status === 401 || resp.status === 403) {
+      throw new Error(`Access denied or missing Tapis credentials for "${systemId}".`);
+    }
+    if (resp.status === 404) {
+      throw new Error(`Path not found on "${systemId}": /${subpath.replace(/^\/+/, '')}`);
+    }
+    const errText = await resp.text().catch(() => '');
+    throw new Error(`Could not list "${systemId}" (${resp.status}): ${errText.slice(0, 200)}`);
+  }
+
+  const data = await resp.json();
+  const rawItems: any[] = data.result || [];
+  const items: TapisFileItem[] = rawItems
+    .filter((f) => f.name && f.name !== '.' && f.name !== '..')
+    .map((f) => ({
+      name: f.name,
+      path: f.path || (subpath ? `${subpath.replace(/\/+$/, '')}/${f.name}` : f.name),
+      size: f.size,
+      lastModified: f.lastModified,
+      type: f.type,
+    }));
+
+  return items.sort((a, b) => {
+    if (a.type === 'dir' && b.type !== 'dir') return -1;
+    if (a.type !== 'dir' && b.type === 'dir') return 1;
+    return a.name.localeCompare(b.name);
+  });
 }
 
 /**
@@ -324,28 +411,5 @@ export async function uploadRawFileToTapis(
   if (!resp.ok) {
     const errorText = await resp.text();
     throw new Error(`Failed to upload ${filename} (${resp.status}): ${errorText}`);
-  }
-}
-
-/**
- * Delete a file or directory from Tapis storage.
- */
-export async function deleteTapisPath(
-  token: string,
-  targetRelativePath: string,
-  systemId = 'expanse-tapis-static'
-): Promise<void> {
-  const cleanPath = targetRelativePath.replace(/^\/+/, '');
-  const deleteUrl = getTapisApiUrl(`/v3/files/ops/${systemId}/${cleanPath}`);
-
-  const resp = await fetch(deleteUrl, {
-    method: 'DELETE',
-    headers: {
-      'X-Tapis-Token': token.trim(),
-    },
-  });
-
-  if (!resp.ok && resp.status !== 404) {
-    console.warn(`[Tapis] Delete ${cleanPath} returned status ${resp.status}`);
   }
 }

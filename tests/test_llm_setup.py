@@ -11,10 +11,11 @@ def _execution(**overrides):
 
 def test_llm_models_default_per_role_and_override_one_role():
     assert _execution().llm_models.model_dump() == {
-        "planner": "deepseek-v4-flash", "coder": "glm-5", "arbiter": "deepseek-v4-flash", "slide_reviewer": "deepseek-v4-flash", "slides": "glm-5",
+        "planner": "deepseek-v4-flash", "coder": "glm-5", "arbiter": "deepseek-v4-flash", "slide_reviewer": "gemma", "slides": "qwen3-small",
+        "judge": "kimi",
     }
     models = _execution(llm_models={"coder": "kimi"}).llm_models
-    assert (models.coder, models.planner, models.slides) == ("kimi", "deepseek-v4-flash", "glm-5")
+    assert (models.coder, models.planner, models.slides) == ("kimi", "deepseek-v4-flash", "qwen3-small")
 
 
 def test_llm_kwargs_sets_reasoning_per_model_and_one_cache_salt():
@@ -23,6 +24,12 @@ def test_llm_kwargs_sets_reasoning_per_model_and_one_cache_salt():
     assert coder["chat_template_kwargs"] == {"reasoning_effort": "low"}
     assert llm_kwargs("unknown-model")["extra_body"]["chat_template_kwargs"] == {}
     assert slides["cache_salt"] == coder["cache_salt"]
+
+
+def test_llm_kwargs_effort_override_is_per_call_and_only_for_models_with_reasoning_effort():
+    assert llm_kwargs("deepseek-v4-flash", "high")["extra_body"]["chat_template_kwargs"] == {"reasoning_effort": "high"}
+    assert llm_kwargs("deepseek-v4-flash")["extra_body"]["chat_template_kwargs"] == {"reasoning_effort": "low"}  # default untouched
+    assert llm_kwargs("qwen3-small", "high")["extra_body"]["chat_template_kwargs"] == {"enable_thinking": False}
 
 
 def test_sandboxed_code_cannot_see_credentials(monkeypatch):

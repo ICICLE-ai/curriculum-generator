@@ -1,6 +1,5 @@
 import argparse
 from collections import defaultdict
-import csv
 import importlib
 import json
 import os
@@ -9,7 +8,6 @@ import re
 import shutil
 import time
 
-import torch
 import torch.multiprocessing as mp
 from torch.utils.data import Dataset, DataLoader
 
@@ -17,17 +15,12 @@ from digitalagedu.core import (
     load_config,
     generate_run_report,
     CurriculumEngine,
-    CurriculumService,
     DatasetScanner,
 )
 from digitalagedu.core.progress_tracker import ProgressTracker
 
-
-
-# -----------------------------
-# GLOBAL CONFIG
-# -----------------------------
-CHECKPOINT_PATH = "week8_dinov2_finetuned.pth"
+# Images run through the per-image stages when execution.max_samples is unset (~40 min, ~4,000 output files)
+DEFAULT_MAX_SAMPLES = 1000
 
 # -----------------------------
 # HELPER: Extract Ground Truth
@@ -40,7 +33,6 @@ def extract_label_from_path(path):
     # Normalize to forward slashes to handle both Windows and Linux paths
     parts = str(path).replace("\\", "/").split("/")
     return parts[-2] if len(parts) >= 2 else "Unknown"
-    #return normalize_label(raw)
 
 
 # -----------------------------
@@ -57,7 +49,134 @@ class ImagePathDataset(Dataset):
         return self.paths[idx]
 
 
-def _run_phase2(config, config_path, output_dir):
+PHASE1_MARKERS = ("results.csv", "provenance.json", "run_summary.json")
+
+
+def _resolve_phase1_source(source_dir, output_dir):
+    """Finds the Phase 1 output directory containing PHASE1_MARKERS, plus its parent job directory if any."""
+    norm_out = os.path.normpath(output_dir)
+    if all(os.path.isfile(os.path.join(source_dir, m)) for m in PHASE1_MARKERS):
+        abs_out = os.path.abspath(source_dir)
+        parent = os.path.dirname(abs_out)
+        job_dir = os.path.dirname(parent) if os.path.basename(parent) == "outputs" else None
+        return source_dir, job_dir
+
+    candidate = os.path.join(source_dir, norm_out)
+    if all(os.path.isfile(os.path.join(candidate, m)) for m in PHASE1_MARKERS):
+        return candidate, source_dir
+
+    outputs_root = os.path.join(source_dir, "outputs")
+    if os.path.isdir(outputs_root):
+        for entry in sorted(os.listdir(outputs_root)):
+            sub = os.path.join(outputs_root, entry)
+            if os.path.isdir(sub) and all(os.path.isfile(os.path.join(sub, m)) for m in PHASE1_MARKERS):
+                return sub, source_dir
+
+    if os.path.isdir(source_dir):
+        for entry in sorted(os.listdir(source_dir)):
+            sub = os.path.join(source_dir, entry)
+            if os.path.isdir(sub) and all(os.path.isfile(os.path.join(sub, m)) for m in PHASE1_MARKERS):
+                return sub, source_dir
+
+    raise RuntimeError(f"Phase 1 didn't finish in {source_dir}: no {', '.join(PHASE1_MARKERS)} found")
+
+
+def stage_phase2_rerun(source_dir, output_dir, config_path, weeks="failed", dest_dir=".", unlock_config=False,
+                       timing_phase="phase2"):
+    """_stage_phase2_rerun, timed as copy_run in the new run's timing file for `timing_phase`."""
+    from digitalagedu.core import timing
+    exercises = os.path.join(dest_dir, os.path.normpath(output_dir), "exercises")
+    with timing.recording(timing.events_file(exercises, timing_phase), timing_phase), timing.stage("copy_run"):
+        return _stage_phase2_rerun(source_dir, output_dir, config_path, weeks, dest_dir, unlock_config)
+
+
+def _stage_phase2_rerun(source_dir, output_dir, config_path, weeks="failed", dest_dir=".", unlock_config=False):
+    """Copies a finished run's Phase 1 outputs into dest_dir (the new job's working directory) for Phase 2.
+    Copied, not pointed at: generated code reads ./<output_dir>/... relative paths, and Phase 2 rewrites
+    provenance.json, which must stay untouched in the original run.
+    - When unlock_config=False (rerun mode): locks to the original config hash; weeks="failed" keeps finished weeks.
+    - When unlock_config=True (Content Bank mode): bypasses the config hash lock, skips exercises/, and records
+      source_bank_dir plus the new configuration_hash in the copied provenance.json."""
+    from digitalagedu.core.artifact_validator import compute_file_sha256
+    from digitalagedu.core.eval.load import list_finished_weeks
+
+    if weeks not in ("failed", "all"):
+        raise ValueError(f"--weeks must be 'failed' or 'all', got {weeks!r}")
+
+    src_out, src_job_dir = _resolve_phase1_source(source_dir, output_dir)
+    config_hash = compute_file_sha256(config_path)
+
+    with open(os.path.join(src_out, "provenance.json"), encoding="utf-8") as f:
+        prov = json.load(f)
+    original_hash = prov.get("configuration_hash")
+
+    if not unlock_config and original_hash and config_hash != original_hash:
+        raise RuntimeError(f"{config_path} changed since the original run (its hash no longer matches that run's "
+                           "provenance.json). Phase 2 reruns are locked to the original config; submit a new run.")
+
+    if unlock_config:
+        weeks = "all"
+
+    abs_src_out = os.path.abspath(src_out)
+    dest_out = os.path.join(dest_dir, os.path.normpath(output_dir))
+
+    if src_job_dir is not None and os.path.abspath(src_job_dir) != os.path.abspath(dest_dir):
+        abs_job = os.path.abspath(src_job_dir)
+
+        def skip_job(directory, names):
+            here = os.path.abspath(directory)
+            ignored = []
+            if here == abs_job:
+                ignored.extend(n for n in names if n.startswith("tapisjob") or n in ("tmp", "outputs"))
+            for n in names:
+                if os.path.join(here, n) == abs_src_out:
+                    ignored.append(n)
+            return ignored
+
+        shutil.copytree(src_job_dir, dest_dir, ignore=skip_job, dirs_exist_ok=True)
+
+    if abs_src_out != os.path.abspath(dest_out):
+        def skip_exercises(directory, names):
+            return ["exercises"] if os.path.abspath(directory) == abs_src_out and "exercises" in names else []
+
+        shutil.copytree(src_out, dest_out, ignore=skip_exercises, dirs_exist_ok=True)
+
+    if unlock_config:
+        prov["source_bank_dir"] = abs_src_out
+        if original_hash:
+            prov["source_configuration_hash"] = original_hash
+        prov["configuration_hash"] = config_hash
+        with open(os.path.join(dest_out, "provenance.json"), "w", encoding="utf-8") as f:
+            json.dump(prov, f, indent=4)
+
+    src_ex = os.path.join(src_out, "exercises")
+    dest_ex = os.path.join(dest_out, "exercises")
+    kept = []
+    if weeks == "failed":
+        for name in ("syllabus_plan.json", "course_syllabus.md"):
+            if os.path.isfile(os.path.join(src_ex, name)):
+                os.makedirs(dest_ex, exist_ok=True)
+                shutil.copy2(os.path.join(src_ex, name), dest_ex)
+        for week_dir in list_finished_weeks(src_ex):
+            rel = os.path.relpath(week_dir, src_ex)
+            shutil.copytree(week_dir, os.path.join(dest_ex, rel), dirs_exist_ok=True)
+            kept.append(rel)
+    mode_label = "Content Bank" if unlock_config else "Phase 2 rerun"
+    print(f"[{mode_label}] Copied Phase 1 outputs from {src_out}; weeks={weeks}; "
+          f"kept finished: {', '.join(kept) or 'none'}")
+    return kept
+
+
+def _check_refresh_token():
+    """Fails in seconds, not after Phase 2 starts, when the job's refresh token has already expired."""
+    from digitalagedu.core.llm.rag.qdrant_client import decode_jwt_payload
+    token = (os.getenv("TAPIS_REFRESH_TOKEN") or "").strip()
+    exp = decode_jwt_payload(token).get("exp") if token else None
+    if exp and exp <= time.time():
+        raise RuntimeError("The job's TAPIS_REFRESH_TOKEN has expired; log in to the web app again and resubmit.")
+
+
+def _run_phase2(config_path, output_dir):
     """Phase 2: multi-agent LLM curriculum generation into <output_dir>/exercises, using Phase 1 output as telemetry."""
     print("\n[INFO] Triggering Phase 2 LLM Autonomous Curriculum Generation...")
     from digitalagedu.core.llm import generate_llm_curriculum
@@ -73,10 +192,52 @@ def _run_phase2(config, config_path, output_dir):
 # -----------------------------
 # MAIN PIPELINE
 # -----------------------------
-def run_pipeline(config_path, phase="all"):
+def _run_phase3(config_path, output_dir, from_run, plan):
+    """Phase 3: educator-guided revision of a copy of the finished run's weeks (digitalagedu/core/llm/revise.py)."""
+    from digitalagedu.core.llm import revise
+    from digitalagedu.core.llm.ai_setup import configure_model_slots, get_instructor_client, get_openai_client
+    execution = load_config(config_path).execution
+    configure_model_slots(dict(execution.llm_concurrency or {}))  # same per-model caps as Phase 2
+    base_url = execution.llm_base_url
+    client, code_client = get_instructor_client(base_url=base_url), get_openai_client(base_url=base_url)
+    os.environ.pop("NRP_LLM_API", None)  # the clients hold the key; revised slide code must not find it
+    src_ex = os.path.join(_resolve_phase1_source(from_run, output_dir)[0], "exercises")
+    ex = os.path.join(output_dir, "exercises")
+    revise.copy_evaluation(src_ex, ex)
+    from digitalagedu.core import timing
+    with timing.recording(timing.events_file(ex, "phase3"), "phase3"):
+        try:
+            with timing.stage("revise"):
+                revise.revise_run(ex, output_dir, load_config(config_path), plan, client, code_client)
+        finally:
+            timing.write_summary(ex)
+
+
+def run_pipeline(config_path, phase="all", from_run=None, weeks="failed", from_bank=None, revision_plan=None):
     # Load configuration
     config = load_config(config_path)
     output_dir = config.output.directory
+    if from_run and from_bank:
+        raise ValueError("Pass either --from-run or --from-bank, not both")
+    plan = None
+    if phase == "3":
+        if not (from_run and revision_plan):
+            raise ValueError("--phase 3 needs --from-run and --revision-plan")
+        from digitalagedu.core.eval.revision_types import RevisionPlan
+        plan = RevisionPlan.model_validate_json(revision_plan)  # a bad plan fails now, not after staging
+        _check_refresh_token()
+        stage_phase2_rerun(from_run, output_dir, config_path, "failed", timing_phase="phase3")  # keeps only the finished weeks
+    elif from_run:
+        if phase not in ["2", "llm"]:
+            raise ValueError("--from-run reruns Phase 2 only; pass --phase 2")
+        _check_refresh_token()
+        stage_phase2_rerun(from_run, output_dir, config_path, weeks)  # before the tracker writes progress.json
+    elif from_bank:
+        if phase not in ["all", "2", "llm"]:
+            raise ValueError("--from-bank runs Phase 2 only; pass --phase 2 or omit --phase")
+        phase = "2"
+        _check_refresh_token()
+        stage_phase2_rerun(from_bank, output_dir, config_path, weeks="all", unlock_config=True)
     os.makedirs(output_dir, exist_ok=True)
 
     # Initialize dynamic progress tracker
@@ -86,11 +247,19 @@ def run_pipeline(config_path, phase="all"):
     )
 
     try:
+        if phase == "3":
+            tracker.start_stage("curriculum_synthesis", details="Revising weeks with the educator's requests...")
+            _run_phase3(config_path, output_dir, from_run, plan)
+            tracker.complete_stage("curriculum_synthesis")
+            tracker.finish_all()
+            print("\nPhase 3 completed successfully")
+            return "Phase 3 completed"
+
         # Direct Phase 2 Dispatch (when running standalone Phase 2 after vLLM startup)
         if phase in ["2", "llm"]:
             tracker.start_stage("curriculum_synthesis", details="Triggering Phase 2 LLM Autonomous Curriculum Generation...")
             if getattr(config.execution, "use_llm", False):
-                _run_phase2(config, config_path, output_dir)
+                _run_phase2(config_path, output_dir)
             tracker.complete_stage("curriculum_synthesis")
             tracker.finish_all()
             print("\nPhase 2 completed successfully")
@@ -144,8 +313,6 @@ def run_pipeline(config_path, phase="all"):
         os.makedirs(segmented_dir, exist_ok=True)
         os.makedirs(mask_dir, exist_ok=True)
 
-        results_file = os.path.join(output_dir, "results.csv")
-
         # COLLECT IMAGES
         valid_ext = (".jpg", ".jpeg", ".png", ".tif", ".tiff")
         all_images = []
@@ -163,8 +330,13 @@ def run_pipeline(config_path, phase="all"):
 
         print("\nTotal images found:", len(all_images))
 
-        # SAMPLE IMAGES: Evenly split max_samples across detected classes
-        if config.execution.max_samples is None:
+        # SAMPLE IMAGES: Evenly split max_samples across detected classes. Unset still caps the per-image stages
+        # (segmentation, attention, Grad-CAM): ~4 files per image, and Tapis won't archive more than 10,000 files.
+        max_samples = config.execution.max_samples
+        if max_samples is None and len(all_images) > DEFAULT_MAX_SAMPLES:
+            max_samples = DEFAULT_MAX_SAMPLES
+            print(f"[Sampling] execution.max_samples not set: capping per-image stages at {DEFAULT_MAX_SAMPLES} images (training still uses the full dataset)")
+        if max_samples is None:
             sample_images = all_images
         else:
             class_to_imgs = defaultdict(list)
@@ -173,12 +345,12 @@ def run_pipeline(config_path, phase="all"):
                 class_to_imgs[cls_name].append(img_p)
 
             num_cls = len(classes) if classes else 1
-            per_class_quota = max(1, config.execution.max_samples // num_cls)
-            remainder = config.execution.max_samples % num_cls
+            per_class_quota = max(1, max_samples // num_cls)
+            remainder = max_samples % num_cls
 
             rng = random.Random(seed)
             sample_images = []
-            print(f"[Sampling] Distributing max_samples={config.execution.max_samples} evenly across {num_cls} classes (~{per_class_quota} per class)...")
+            print(f"[Sampling] Distributing max_samples={max_samples} evenly across {num_cls} classes (~{per_class_quota} per class)...")
             for idx, cls_name in enumerate(classes):
                 c_imgs = list(class_to_imgs.get(cls_name, []))
                 rng.shuffle(c_imgs)
@@ -192,11 +364,6 @@ def run_pipeline(config_path, phase="all"):
         print("Processing", len(sample_images), "images...\n")
 
         tracker.complete_stage("dataset_ingestion", metrics={"total_images": len(all_images), "samples": len(sample_images), "classes": classes})
-
-        # METRICS TRACKING
-        correct = 0
-        total = 0
-        confusion = defaultdict(lambda: defaultdict(int))
 
         # PROCESS IMAGES (Dynamic Granular ML Stages)
         all_results = []
@@ -312,10 +479,8 @@ def run_pipeline(config_path, phase="all"):
 
         # Stage authentic sample images and mini-datasets for self-contained student exercises
         raw_dir = os.path.join(output_dir, "images", "raw")
-        mask_dir = os.path.join(output_dir, "images", "masks")
         dataset_sample_dir = os.path.join(output_dir, "images", "dataset_sample")
         os.makedirs(raw_dir, exist_ok=True)
-        os.makedirs(mask_dir, exist_ok=True)
         os.makedirs(dataset_sample_dir, exist_ok=True)
 
         # Find representative paired sample image and mask
@@ -367,34 +532,23 @@ def run_pipeline(config_path, phase="all"):
         # -------------------------------------------------------------
         # Phase 2: Exercise Generation / LLM Curriculum
         # -------------------------------------------------------------
-        tracker.start_stage("exercise_generation", details="Generating weekly coding exercises and lab assets...")
         if phase == "all" and getattr(config.execution, "use_llm", False):
-            _run_phase2(config, config_path, output_dir)
-        tracker.complete_stage("exercise_generation")
+            tracker.start_stage("exercise_generation", details="Generating weekly coding exercises and lab assets...")
+            _run_phase2(config_path, output_dir)
+            tracker.complete_stage("exercise_generation")
+        elif phase in ["1", "cv"] and getattr(config.execution, "use_llm", False):
+            tracker.skip_stage("exercise_generation", reason="Deferred to follow-up Phase 2 CPU job")
+        else:
+            tracker.skip_stage("exercise_generation", reason="Skipped (use_llm disabled)")
 
         # -------------------------------------------------------------
         # Stage: Artifact Packaging & Final Reporting
         # -------------------------------------------------------------
         tracker.start_stage("packaging", details="Packaging student requirements.txt and generating telemetry report...")
+        from digitalagedu.core.llm.main import STUDENT_REQUIREMENTS  # one list for both requirements.txt files
         requirements_path = os.path.join(output_dir, "requirements.txt")
-        student_requirements = (
-            "numpy>=1.24\n"
-            "pandas>=2.0\n"
-            "matplotlib>=3.7\n"
-            "seaborn>=0.13\n"
-            "pillow>=10.0\n"
-            "opencv-python>=4.8\n"
-            "gradio>=4.0\n"
-            "torch>=2.0\n"
-            "torchvision>=0.15\n"
-            "scikit-learn>=1.0\n"
-            "scikit-image>=0.21\n"
-            "scipy>=1.10\n"
-            "timm>=0.9\n"
-            "segment-anything>=1.0\n"
-        )
         with open(requirements_path, "w", encoding="utf-8") as f:
-            f.write(student_requirements)
+            f.write(STUDENT_REQUIREMENTS)
         print(f"[SUCCESS] Packaged student requirements.txt to {requirements_path}")
         tracker.complete_stage("packaging")
         tracker.finish_all(final_metrics={"total_samples": len(all_results)})
@@ -420,9 +574,17 @@ if __name__ == "__main__":
     parser.add_argument("config_path", help="Path to YAML config file")
     parser.add_argument(
         "--phase",
-        choices=["all", "1", "2", "cv", "llm"],
+        choices=["all", "1", "2", "3", "cv", "llm"],
         default="all",
-        help="Pipeline phase to execute: 1/cv (Vision Models), 2/llm (Multi-Agent LLM), all (Sequential)"
+        help="Pipeline phase to execute: 1/cv (Vision Models), 2/llm (Multi-Agent LLM), 3 (educator revision of a finished run), all (Sequential)"
     )
+    parser.add_argument("--from-run", default=None,
+                        help="Phase 2 rerun: the finished run's job directory, whose Phase 1 outputs are copied here")
+    parser.add_argument("--from-bank", default=None,
+                        help="Content Bank mode: existing Phase 1 job or output directory to reuse with a new YAML (bypasses config lock)")
+    parser.add_argument("--weeks", choices=["failed", "all"], default="failed",
+                        help="With --from-run: regenerate only failed/unfinished weeks (default) or all weeks")
+    parser.add_argument("--revision-plan", default=None, help="Phase 3: the RevisionPlan JSON (REVISION_PLAN)")
     args = parser.parse_args()
-    run_pipeline(args.config_path, phase=args.phase)
+    run_pipeline(args.config_path, phase=args.phase, from_run=args.from_run, weeks=args.weeks, from_bank=args.from_bank,
+                 revision_plan=args.revision_plan)

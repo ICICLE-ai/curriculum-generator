@@ -59,8 +59,8 @@ execution:
   #   planner: "deepseek-v4-flash"
   #   coder: "glm-5"
   #   arbiter: "deepseek-v4-flash"
-  #   slides: "glm-5"
-  #   slide_reviewer: "deepseek-v4-flash"  # must accept images
+  #   slides: "qwen3-small"
+  #   slide_reviewer: "gemma"  # must accept images
 
 
 # ==================

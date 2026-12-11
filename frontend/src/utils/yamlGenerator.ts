@@ -1,15 +1,16 @@
 import type { CurriculumModule, CurriculumResource } from '../presets';
 
-export type LlmRole = 'planner' | 'coder' | 'arbiter' | 'slides' | 'slide_reviewer';
-export type LlmModels = Record<LlmRole, string>;
+type LlmRole = 'planner' | 'coder' | 'arbiter' | 'slides' | 'slide_reviewer' | 'judge';
+type LlmModels = Record<LlmRole, string>;
 
 // Mirrors LLMModels in digitalagedu/core/config.py; only roles that differ are written to the YAML
 export const DEFAULT_LLM_MODELS: LlmModels = {
   planner: 'deepseek-v4-flash',
   coder: 'glm-5',
   arbiter: 'deepseek-v4-flash',
-  slides: 'glm-5',
-  slide_reviewer: 'deepseek-v4-flash',
+  slides: 'qwen3-small',
+  slide_reviewer: 'gemma',
+  judge: 'kimi',
 };
 
 export interface ConfigFormData {
@@ -163,6 +164,9 @@ curriculum:
       difficulty: "${m.difficulty.toLowerCase()}"
       context: "${m.context}"
 `;
+      if (m.estimated_days != null && !isNaN(m.estimated_days) && m.estimated_days > 0) {
+        yaml += `      estimated_days: ${m.estimated_days}\n`;
+      }
       if (m.learning_outcomes && m.learning_outcomes.length > 0) {
         yaml += `      learning_outcomes:\n`;
         m.learning_outcomes.forEach((lo) => {

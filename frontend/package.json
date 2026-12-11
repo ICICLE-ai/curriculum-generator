@@ -12,16 +12,20 @@
   "dependencies": {
     "fflate": "^0.8.3",
     "jszip": "^3.10.2",
+    "katex": "^0.19.1",
+    "lucide-react": "^1.80.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
-    "tar-stream": "^3.2.2"
+    "react-markdown": "^10.1.0",
+    "rehype-katex": "^7.0.1",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0"
   },
   "devDependencies": {
     "@types/jszip": "^3.4.0",
     "@types/node": "^24.13.3",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
-    "@types/tar-stream": "^3.1.5",
     "@vitejs/plugin-react": "^6.0.4",
     "oxlint": "^1.75.0",
     "typescript": "~6.0.2",

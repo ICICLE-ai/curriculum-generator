@@ -2,7 +2,7 @@ import re
 import logging
 from typing import Dict, Any, List, Tuple
 from digitalagedu.core.llm.ai_setup import llm_kwargs
-from digitalagedu.core.llm.schemas.module_types import Module, SyllabusPlanSchema, SyllabusModuleSchema
+from digitalagedu.core.llm.schemas.module_types import Module, SyllabusPlanSchema
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +31,25 @@ def formulate_syllabus(
     grade = curriculum.level
     total_weeks = getattr(curriculum, "weeks", None) or 6
     subject = getattr(curriculum, "subject", domain)
+    topics = getattr(curriculum, "topics", None) or []
+    resources = getattr(curriculum, "resources", None) or []
+    extra_meta = ""
+    if topics:
+        topic_str = "; ".join(
+            f"{t.name}: {t.description}".strip(": ")
+            for t in topics
+            if getattr(t, "name", None) or getattr(t, "description", None)
+        )
+        if topic_str:
+            extra_meta += f"Core Topic Focus: {topic_str}\n"
+    if resources:
+        res_str = "; ".join(
+            f"{getattr(r, 'name', '')} ({getattr(r, 'url', '')})".strip()
+            for r in resources
+            if getattr(r, "name", None) or getattr(r, "url", None)
+        )
+        if res_str:
+            extra_meta += f"Reference Resources: {res_str}\n"
 
     # Extract dataset profiling insights from Phase 1 telemetry if available
     dataset_summary = telemetry.get("run_summary", {}) if telemetry else {}
@@ -58,6 +77,7 @@ def formulate_syllabus(
         f"Educational Objective / Context: {context_statement}\n"
         f"Target Grade / Level: {grade}\n"
         f"Course Duration: {total_weeks} Weeks\n"
+        f"{extra_meta}"
         f"{telemetry_context}\n"
         f"PEDAGOGICAL & ARCHITECTURAL REQUIREMENTS:\n"
         f"1. Structure exactly {total_weeks} academic weeks, creating 1 distinct, progressive module per week (Week 1 through Week {total_weeks}).\n"
@@ -91,7 +111,12 @@ def formulate_syllabus(
         **llm_kwargs(model_name),
     )
 
-    # Convert SyllabusPlanSchema to standard Module objects for downstream multi-agents
+    return syllabus_plan, modules_from_plan(syllabus_plan, grade)
+
+
+def modules_from_plan(syllabus_plan: SyllabusPlanSchema, grade: str) -> List[Module]:
+    """Syllabus plan -> Module objects, sorted by week. Also rebuilds a saved syllabus_plan.json on a Phase 2 rerun,
+    so the rerun's weeks keep the original ids and folders."""
     modules_list: List[Module] = []
     for m in syllabus_plan.modules:
         clean_id = _slugify(m.id) if m.id else f"week_{m.week:02d}_{_slugify(m.title)}"
@@ -106,8 +131,5 @@ def formulate_syllabus(
                 level=grade,
             )
         )
-
-    # Sort modules by academic week
     modules_list.sort(key=lambda x: (x.week, x.id))
-
-    return syllabus_plan, modules_list
+    return modules_list

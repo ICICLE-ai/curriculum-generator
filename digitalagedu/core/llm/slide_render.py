@@ -5,8 +5,10 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 from typing import List
 
+from digitalagedu.core import timing
 logger = logging.getLogger(__name__)
 
 SOFFICE_TIMEOUT_S = 45  # a warm one-slide render; failing ones hung until a 180 s timeout (run 49088b7e)
@@ -26,11 +28,17 @@ _disabled_reason = None  # set when rendering is given up: every mode failed, or
 _mode = None  # the first mode that rendered in this process; later renders use only it
 _profiles = {}  # one LibreOffice profile per mode and process, so only the first render pays the start-up cost
 _failures = 0  # failed renders in a row since the last success
+_render_lock = threading.Lock()  # slides are reviewed on parallel threads; concurrent soffice runs failed on Expanse
 
 
 def render_deck_pngs(pptx_path: str, out_dir: str, dpi: int = 72) -> List[str]:
     """PNG paths in slide order; [] when LibreOffice or pdftoppm is missing (e.g. local dev) or rendering fails,
     so callers skip the visual review instead of failing the deck."""
+    with timing.waited(_render_lock, "render_lock_wait"):
+        return _render_deck_pngs(pptx_path, out_dir, dpi)
+
+
+def _render_deck_pngs(pptx_path: str, out_dir: str, dpi: int) -> List[str]:
     global _disabled_reason, _mode, _failures
     soffice = shutil.which("soffice") or shutil.which("libreoffice")
     if _disabled_reason or not soffice or not shutil.which("pdftoppm"):

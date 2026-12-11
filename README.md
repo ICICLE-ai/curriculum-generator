@@ -97,18 +97,21 @@ The generation engine in `digitalagedu/core/llm/` operates via a multi-agent, Te
 8. **Automated 16:9 Presentation Synthesis:** The Presentation Designer synthesizes structured presentation schemas incorporating pipeline diagrams, evaluation metrics, and theoretical concepts into formatted widescreen PowerPoint slide decks (`[topic]_presentation.pptx`). Each slide plots only this run's real data, and a vision-capable AI reviewer checks a screenshot of every slide for readability before it is kept.
 9. **Cumulative Memory Ledger:** Updates a state ledger across academic weeks, ensuring subsequent modules build upon concepts introduced in earlier weeks without redundant backtracking.
 10. **Packaging & Lineage Reconciliation:** Packages student dependencies (`requirements.txt`), master curriculum syllabi (`curriculum.json`, `curriculum_[level].md`), and reconciles bidirectional artifact lineage into `provenance.json`. Every week also gets a W3C PROV generation trace (`[topic]_generation_trace.json`) recording each AI request, code version, test run and repair, so instructors can see exactly how its materials were produced.
+11. **Lesson Review:** After the run, a separate job scores every finished week against a teaching rubric with an AI judge from a third model family, checks objective coverage and step-by-step scaffolding, and turns the results into plain-English findings (`exercises/evaluation/`). It only reports, and never changes the materials.
 
 ### Smart Curriculum Designer Web Portal
 
 The framework includes a modern web portal providing visual workflows for educators and students:
 
-- **Config Studio:** Visual curriculum designer with 5-step segmented navigation (`Course & Data`, `Vision Tools`, `Syllabus`, `Weekly Labs`, `Lab Settings`), pre-configured domain presets (Skin Cancer, Plant Diseases, Food-10k), dynamic cluster dataset scanning via Tapis Files API, and a live YAML preview with export capabilities.
+- **Assistant:** A chat assistant that plans a course with you in plain language, finds or downloads a dataset, submits the run, re-runs the lesson-building phase, and walks you through the Lesson Review's findings.
+- **Config Studio:** Visual curriculum designer with 4-step segmented navigation (`Course & Data`, `Syllabus`, `Weekly Labs`, `Lab Settings`), pre-configured domain presets (Crop Leaf Disease Detection, Skin Lesion Diagnostics, Food & Nutrition Image AI), dynamic cluster dataset scanning via Tapis Files API, and a live YAML preview with export capabilities.
 - **HPC Job Submission:** 1-click job submission to SDSC Expanse using the Tapis v3 Jobs API. Automatically synchronizes cluster scratch roots, config file locations, Slurm GPU allocation (`--gpus=1`), and Slurm project accounts (`-A uot260`).
-- **Live Pipeline Monitor:** Real-time stage stepper telemetry tracking active pipeline progression (`dataset_ingestion` → `classification` → `segmentation` → `curriculum_synthesis` → `exercise_generation` → `packaging`), cluster heartbeat monitoring, stdout log inspection, and 1-click artifact downloaders.
+- **Live Pipeline Monitor:** Real-time stage stepper telemetry tracking active pipeline progression (`dataset_ingestion` → `classification` → `segmentation` → `curriculum_synthesis` → `exercise_generation` → `packaging`), cluster heartbeat monitoring and stdout log inspection.
+- **Courses:** Every finished run with its files, plus ready-to-run **student packs** for each module (starter code, tests, slides, and the run data the exercise reads) and **teacher packs** that add the solution.
 - **Token & Identity Management (navbar token menu):** Inspects CILogon / ICICLE Tapis JWTs, provides 1-click 30-day refresh token generation, and handles +4-hour access token renewals.
 
 ### Supercomputing Infrastructure (SDSC Expanse & Tapis v3)
 
-- **Cluster Computing:** Scalable compute executed on San Diego Supercomputer Center's (SDSC) Expanse supercomputer utilizing NVIDIA V100/A100 GPU nodes.
+- **Cluster Computing:** Scalable compute executed on San Diego Supercomputer Center's (SDSC) Expanse supercomputer utilizing NVIDIA V100 GPU nodes.
 - **I/O Scratch Storage:** Jobs execute within dedicated Lustre scratch storage (`/expanse/lustre/scratch/harvest/temp_project/`) for rapid dataset throughput.
 - **Tapis v3 Distributed Framework:** Secure job submission, file transfers, and system management using standard Tapis v3 APIs (`/v3/jobs`, `/v3/files`, `/v3/systems`, `/v3/tokens`).

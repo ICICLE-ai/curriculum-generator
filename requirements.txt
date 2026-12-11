@@ -10,6 +10,7 @@ tapipy
 # Data science & visualization
 numpy>=1.26,<1.27
 pandas>=2.0
+pyarrow<26  # parquet datasets (scripts/prepare_dataset.py); 26+ requires numpy 2 and numpy is pinned to 1.26 above. huggingface_hub comes with transformers
 scikit-learn>=1.3
 scikit-image>=0.21
 matplotlib>=3.7,<4.0
@@ -20,10 +21,12 @@ imageio-ffmpeg>=0.4.9
 opencv-python-headless>=4.8
 gradio>=4.0
 
-# PyTorch ecosystem (compatible set)
-# torch==2.5.1+cu121
-# torchvision==0.20.1+cu121
-# torchaudio==2.5.1+cu121
+# PyTorch ecosystem: keep the base image's build (pytorch/pytorch:2.5.1-cuda12.1). Unpinned, a dependency pulled in
+# torch 2.15+cu132, which has no kernels for Expanse's V100s (CC 7.0): Phase 1 died in conv2d (run 6338, 2026-11-28).
+# The +cu121 builds already in the image satisfy these pins, so nothing is reinstalled
+torch==2.5.1
+torchvision==0.20.1
+torchaudio==2.5.1
 
 # Transformers & Accelerate
 transformers==4.49.0

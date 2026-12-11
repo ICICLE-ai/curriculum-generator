@@ -39,7 +39,12 @@ payload = {
     "networking": {
         "default": {
             "protocol": "http",
-            "port": 80
+            "port": 80,
+            # Tapis signs users in before the site loads and hands the app their token in the X-Tapis-Token cookie.
+            # /llm/ stays open: jobs call it with a bearer token, no cookie, and nginx checks that token itself
+            "tapis_auth": True,
+            "tapis_auth_allowed_users": ["*"],
+            "tapis_auth_excluded_paths": ["/llm/"]
         }
     },
     "resources": {

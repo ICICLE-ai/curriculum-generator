@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import List, Optional, Dict, Any, Union
+from typing import List, Literal, Optional, Dict, Any, Union
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -39,8 +39,17 @@ class LLMModels(BaseModel):
     planner: str = "deepseek-v4-flash"  # syllabus/contract (Agent 0) + problem statement
     coder: str = "glm-5"  # QA tests, reference solutions, starter code, repairs
     arbiter: str = "deepseek-v4-flash"  # a different family from the coder, so it doesn't judge its own model's code
-    slide_reviewer: str = "deepseek-v4-flash"  # sees slide screenshots, so it must accept images (glm-5 does not)
-    slides: str = "glm-5"  # concept plan + slide code (qwen3-small wrote buggy chart code and ignored length limits)
+    # sees slide screenshots, so it must accept images (glm-5 does not). gemma, not deepseek: ~2x faster (median 43 vs
+    # 86 s) and the same final decision on 82% of 50 slides in the review test (job af5759b7, scripts/vlm_review_test)
+    slide_reviewer: str = "gemma"
+    # slide code and edits. qwen3-small since Dec 7 2026: NRP moved it to Qwen3.8-27B, which streamed 126 tok/s (deepseek
+    # 48) with images and sat nearly idle while deepseek ran ~96 requests. Switched without an A/B test (schedule): the
+    # older qwen3-small wrote buggy chart code and ignored length limits, so if decks get worse, revert to
+    # "deepseek-v4-flash" (Dec 5 benchmark: deck 40-50 min/week)
+    slides: str = "qwen3-small"
+    # Pedagogy-eval pilot judge, quiz writer and simulated learner: a third family (neither glm-5 nor deepseek, whose
+    # work it scores) that accepts images. shortcut: unverified that NRP serves "kimi" with images; check on HPC first
+    judge: str = "kimi"
 
 
 class ExecutionModel(BaseModel):
@@ -64,6 +73,13 @@ class ExecutionModel(BaseModel):
     # for SDSC/Internet2 affiliates; this key ran 6 at once without throttling on 2026-11-03); models not listed are uncapped
     llm_concurrency: Dict[str, int] = Field(default_factory=lambda: {"glm-5": 4})
     parallel_weeks: Optional[int] = None  # weeks built at once after their problem statements; None = the coder's cap
+    # Lesson evaluation (digitalagedu/core/eval) always scores finished weeks into exercises/evaluation/ after Phase 2;
+    # log-only, never changes generation or the run's outcome. On Tapis it is its own CPU job with
+    # tapis_handoff.EVAL_BUDGET_MINUTES; this budget is for inline (local) runs and revisions, and stops starting new weeks
+    pedagogy_eval_minutes: Optional[float] = 60
+    # Quality gates between Phase 2 steps (core/llm/gates.py, dev/plans/quality_gates.md): "log" records their
+    # findings in each week's log, trace and <module>_gates.json without changing generation; "off" skips them
+    quality_gates: Literal["log", "off"] = "log"
     # --- Qdrant Cloud RAG Setup ---
     use_qdrant_rag: Optional[bool] = True
     qdrant_endpoint: Optional[str] = "https://digitalageduvdb.pods.icicleai.tapis.io"
@@ -97,6 +113,7 @@ class CurriculumModuleModel(BaseModel):
     title: Optional[str] = None
     context: Optional[str] = None
     difficulty: Optional[str] = None
+    estimated_days: Optional[float] = Field(None, gt=0, description="Estimated number of days spent on this module.")
     learning_outcomes: Optional[List[str]] = Field(default_factory=list, description="Target student learning outcomes.")
 
 

@@ -1,6 +1,7 @@
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
+.pytest_cache/
 *.pyc
 
 # Large Models & Binary Weights
@@ -51,5 +52,7 @@ tapisjob*
 
 # Slide review renders (deck copy, PDF, screenshots) written in the working folder
 tmp/
-
 dev/
+
+# Agents
+.archify/

@@ -2,13 +2,17 @@ import os
 import re
 import logging
 import shutil
-import tempfile
-from concurrent.futures import Future, ThreadPoolExecutor
-from typing import Dict, Any, List, Optional, Sequence
+import threading
+import contextvars
+import time
+from concurrent.futures import ThreadPoolExecutor
+from typing import Dict, Any, List, Optional
 
 from pptx import Presentation
 
 from digitalagedu.core.config import LLMModels
+from digitalagedu.core import timing
+from digitalagedu.core.llm import gates
 from digitalagedu.core.llm.ai_setup import ask_code, image_url, llm_kwargs, log_llm
 from digitalagedu.core.llm.generation_trace import now_iso
 from digitalagedu.core.llm.schemas import Module, ProblemStatementSchema
@@ -58,9 +62,14 @@ __all__ = [
 
 
 MAX_SLIDE_EXEC_FAILURES = 3  # code that crashes, fabricates data, or adds no slide
-# Reviews that may send a slide back for an edit; the last edit is reviewed too, and the best-reviewed version is kept
-MAX_SLIDE_REVIEW_ROUNDS = 4
-SLIDE_PREFETCH_WORKERS = 4  # first-attempt slide code requested at once; ai_setup.MODEL_SLOTS caps what actually runs
+# Reviews that may send a slide back for an edit; the last edit is reviewed too, and the best-reviewed version is kept.
+# 1 = at most 2 reviews and 1 edit per slide. Run eeab0b04 at 2 spent 291-327 of each week's 326-356 min on slides,
+# ~190 min of it in ~100 reviews and ~90 min in ~75 edits, with 3-6% of slides passing their first review.
+# shortcut: trades open fixes for time (runs 2955/8432: 5 reviews left 1.5 open fixes vs 2.6 at 3); compare the
+# next run's open fixes and slide-stage minutes against eeab0b04 before keeping it
+MAX_SLIDE_REVIEW_ROUNDS = 1
+SLIDE_WORKERS = 4  # slides built and reviewed at once; ai_setup.MODEL_SLOTS caps the requests each model gets
+SLIDE_SCOPE_KEYS = ("slide_spec", "code_function_name", "solution_excerpt")  # what a slide's code reads from its REPL scope
 
 _FAKE_DATA_CALL = re.compile(r"\bnp\.random\.|\brandom\.(choice|choices|rand|randint|random|normal|uniform|sample|shuffle)\(")
 _FAKE_DATA_COMMENT = re.compile(r"#.*\b(simulat\w*|dummy|synthetic|fake|placeholder data|sample data|for demonstration)", re.IGNORECASE)
@@ -83,8 +92,8 @@ class PresentationDesigner:
     """
     Two-Stage Autonomous Presentation Designer:
     1. Lesson planner: orders the week as goal -> overview -> method (each in depth) -> why -> application slides.
-    2. Sequential Slide Builder Loop: generates, runs and reviews one slide per planned slide in a stateful
-       REPL, with the deck outline as context so slides build on each other.
+    2. Parallel Slide Builder Loop: each planned slide is generated, run and reviewed in its own scratch REPL
+       (with the deck outline as context); the kept slides are then replayed into the real deck in plan order.
     """
 
     def __init__(self, client: Any = None, model_name: Optional[str] = None, code_client: Any = None,
@@ -95,8 +104,7 @@ class PresentationDesigner:
         self.reviewer_model = reviewer_model or LLMModels().slide_reviewer  # must accept images
         self.plan_model = plan_model or LLMModels().planner
         self._accepted_shots: List[str] = []  # screenshots of this deck's accepted (or kept) slides
-        self._shots_taken = 0
-        self._last_shot: Optional[str] = None  # screenshot behind the latest review
+        self._shots_lock = threading.Lock()  # slides are built on parallel threads
 
     def _get_matching_recipe(self, title: str, visual_idea: str) -> str:
         """Retrieves matching atomic visual recipe from Qdrant or local fallback."""
@@ -132,26 +140,37 @@ class PresentationDesigner:
         problem_formulation: ProblemStatementSchema,
         solution_code: str,
         telemetry: Dict[str, Any],
-        artifacts: Optional[Dict[str, str]] = None
+        artifacts: Optional[Dict[str, str]] = None,
+        *, educator_requests: Optional[List[str]] = None
     ) -> Optional[LessonPlan]:
         """The planner model orders the week's deck as goal -> overview -> method -> why -> application slides;
         LessonPlan's validators re-ask until the flow, method depth and code placement hold."""
         if not self.client:
             return None
-        prompt = build_lesson_plan_prompt(module, problem_formulation, solution_code, telemetry, artifacts)
-        try:
-            plan = self.client.chat.completions.create(
-                model=self.plan_model,
-                response_model=LessonPlan,
-                max_retries=3,  # re-asked when the flow, method depth or code placement is off
-                max_tokens=65536,
-                messages=[{"role": "system", "content": LESSON_PLANNER_SYSTEM}, {"role": "user", "content": prompt}],
-                **llm_kwargs(self.plan_model),
-            )
-            log_llm(f"Lesson plan '{plan.deck_title}': {len(plan.slides)} slides, methods {plan.methods}")
-        except Exception as e:
-            logger.warning(f"Lesson planning LLM call encountered error: {e}.")
+        prompt = build_lesson_plan_prompt(module, problem_formulation, solution_code, telemetry, artifacts,
+                                          educator_requests=educator_requests)
+        plan = None
+        with timing.stage("lesson_plan"):
+            # Re-asks at low effort often repeat the same violation until the week is lost (runs 2317, 8728), so one fresh
+            # attempt at high effort comes before giving up; it is slower, but only runs when the week would otherwise fail
+            for effort in (None, "high"):
+                try:
+                    plan = self.client.chat.completions.create(
+                        model=self.plan_model,
+                        response_model=LessonPlan,
+                        max_retries=3 if effort is None else 1,  # re-asked when the flow, method depth or code placement is off
+                        max_tokens=65536,
+                        messages=[{"role": "system", "content": LESSON_PLANNER_SYSTEM}, {"role": "user", "content": prompt}],
+                        **llm_kwargs(self.plan_model, effort),
+                    )
+                    break
+                except Exception as e:
+                    logger.warning(f"Lesson planning LLM call encountered error (effort={effort or 'default'}): {e}.")
+                    if effort is None:
+                        log_llm("Lesson plan still invalid after re-asks; retrying once from scratch at reasoning_effort=high")
+        if plan is None:
             return None
+        log_llm(f"Lesson plan '{plan.deck_title}': {len(plan.slides)} slides, methods {plan.methods}")
         self._shorten_texts(plan)
         return plan
 
@@ -162,13 +181,16 @@ class PresentationDesigner:
         if not found:
             return
         items = [(get_text(owner, field, i), limit) for owner, field, i, limit in found]
+        started = time.monotonic()
         try:
-            reply = self.client.chat.completions.create(
-                model=self.plan_model, response_model=ShortenedTexts, max_retries=1, max_tokens=8192,
-                messages=[{"role": "system", "content": SHORTEN_SYSTEM}, {"role": "user", "content": build_shorten_prompt(items)}],
-                **llm_kwargs(self.plan_model),
-            )
+            with timing.stage("shorten", texts=len(found)):
+                reply = self.client.chat.completions.create(
+                    model=self.plan_model, response_model=ShortenedTexts, max_retries=1, max_tokens=32768,
+                    messages=[{"role": "system", "content": SHORTEN_SYSTEM}, {"role": "user", "content": build_shorten_prompt(items)}],
+                    **llm_kwargs(self.plan_model),
+                )
         except Exception as err:
+            timing.mark("shorten_failed", time.monotonic() - started, texts=len(found))
             logger.warning(f"Shortening {len(found)} over-long slide texts failed; keeping them whole: {err}")
             return
         fixed = 0
@@ -184,7 +206,7 @@ class PresentationDesigner:
         the call fails. Section, method and code stay the planner's; evidence must be the slide's own numbers."""
         try:
             split = self.client.chat.completions.create(
-                model=self.plan_model, response_model=SlideSplit, max_retries=2, max_tokens=16384,
+                model=self.plan_model, response_model=SlideSplit, max_retries=2, max_tokens=32768,
                 messages=[{"role": "system", "content": SPLIT_SYSTEM}, {"role": "user", "content": build_split_prompt(spec)}],
                 **llm_kwargs(self.plan_model),
             )
@@ -204,46 +226,57 @@ class PresentationDesigner:
                 half.evidence = half.evidence or spec.evidence[:1]  # these slides always show a real number
         return halves
 
+    def _prepare_slide_prompt(self, repl: SlideDeckRepl, spec: LessonSlide, plan: LessonPlan, idx: int,
+                              solution_code: str, telemetry: Dict[str, Any], update_scope: bool = True) -> tuple:
+        """Extracts verified code (on application slides), updates REPL scope if requested, and builds the prompt."""
+        function_name, excerpt = (solution_excerpt(solution_code, spec.code_function)
+                                  if spec.section == "application" and spec.code_function else (None, ""))
+        if update_scope:
+            repl.scope.update(slide_spec=spec, code_function_name=function_name,
+                              solution_excerpt=excerpt or "# (no verified code for this slide)")
+        recipe = self._get_matching_recipe(spec.title, spec.visual.suggested_recipe_query or spec.visual.visual_idea)
+        prompt = build_lesson_slide_prompt(
+            spec, plan, idx, recipe, artifacts=repl.artifacts, telemetry=telemetry,
+            code_function_name=function_name, solution_code_excerpt=excerpt,
+        )
+        return function_name, excerpt, prompt
+
     def _replace_with_split(self, repl: SlideDeckRepl, spec: LessonSlide, plan: LessonPlan, idx: int,
-                            solution_code: str, telemetry: Dict[str, Any], trace, used) -> None:
+                            solution_code: str, telemetry: Dict[str, Any], trace, used) -> Optional[List[Dict[str, Any]]]:
         """Last resort for a slide still crowded after its reviews (the deck's newest slide): rebuilds its content as
         two slides and drops it. The halves are built once, never split again; if either fails, the original stays,
-        so no content is lost."""
-        halves = self._split_slide(spec)
+        so no content is lost. Returns what each half kept (repl.kept_slide), or None when the original stays."""
+        with timing.stage("split", slide=idx):
+            halves = self._split_slide(spec)
         if not halves:
-            return
+            return None
         log_llm(f"Slide {idx} ('{spec.title}') still crowded after {MAX_SLIDE_REVIEW_ROUNDS} reviews; splitting it in two")
         original = len(repl.prs.slides) - 1
+        kept = []
         try:
             for part, half in zip("ab", halves):
-                function_name, excerpt = (solution_excerpt(solution_code, half.code_function)
-                                          if half.section == "application" and half.code_function else (None, ""))
-                repl.scope.update(slide_spec=half, code_function_name=function_name,
-                                  solution_excerpt=excerpt or "# (no verified code for this slide)")
-                recipe = self._get_matching_recipe(half.title, half.visual.suggested_recipe_query or half.visual.visual_idea)
-                prompt = build_lesson_slide_prompt(half, plan, idx, recipe, artifacts=repl.artifacts, telemetry=telemetry,
-                                                   code_function_name=function_name, solution_code_excerpt=excerpt)
+                _, _, prompt = self._prepare_slide_prompt(repl, half, plan, idx, solution_code, telemetry)
                 self._build_slide(repl, SLIDE_BUILDER_SYSTEM, prompt, f"Slide {idx}{part} ('{half.title}')",
                                   trace=trace, artifact=f"slide_s{idx}{part}", used=used,
                                   review_focus=half.teaching_point, speaker_notes=half.speaker_notes)
+                kept.append(repl.kept_slide)
         except RuntimeError as err:
             logger.warning(f"Keeping the crowded slide {idx}: its split could not be built ({err})")
             repl._drop_slides_from(original + 1)
-            return
+            return None
         repl._drop_slide(original)
+        return kept
 
     def _build_slide(self, repl: SlideDeckRepl, system: str, prompt: str, label: str,
                      trace=None, artifact: str = "slide_code", used=(),
-                     required_text: Sequence[str] = (), speaker_notes: str = "", review_focus: str = "",
-                     prefetched: Optional[Future] = None) -> bool:
+                     speaker_notes: str = "", review_focus: str = "") -> bool:
         """Asks the LLM for one slide's code and runs it, then improves that slide in place: the vision reviewer's
         fixes go back as edits to the live slide (up to MAX_SLIDE_REVIEW_ROUNDS), not as a rewrite. Every rewrite fixed
         the named problems and moved everything else, so no slide ever passed (run ab697516). Every version is
         reviewed, and the one with the fewest blocking issues is kept. A build or edit that fails to run is retried
         with the error (up to MAX_SLIDE_EXEC_FAILURES in all). Raises if no slide was added. Returns False when the
-        kept slide still has overlapping or off-slide elements. Code that fabricates data is rejected unrun; a
-        version missing any `required_text` is undone and retried. With a GenerationTrace, each code version, REPL
-        execution and review is recorded as PROV activities."""
+        kept slide still has overlapping or off-slide elements. Code that fabricates data is rejected unrun. With a
+        GenerationTrace, each code version, REPL execution and review is recorded as PROV activities."""
         slides_before = len(repl.prs.slides)
         messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
         exec_activity, purpose = None, "generate"
@@ -252,15 +285,7 @@ class PresentationDesigner:
         best = None  # (blocking issues, steps that give that version, its screenshot)
         try:
             while failures < MAX_SLIDE_EXEC_FAILURES:
-                code = None
-                if prefetched is not None:
-                    # The first attempt was requested at deck start, alongside the other slides'
-                    pending, prefetched = prefetched, None
-                    try:
-                        code, messages = pending.result()
-                    except Exception as err:
-                        logger.warning(f"{label} prefetched slide code failed ({err}); asking again")
-                if code is None:
+                with timing.stage("edit" if steps else "code"):
                     code = ask_code(
                         self.code_client, self.model_name, messages, f"{label} slide {'edit' if steps else 'code'}",
                         max_tokens=16384, trace=trace, agent="slide_builder", artifact=artifact,
@@ -268,26 +293,14 @@ class PresentationDesigner:
                     )
                 start = now_iso()
                 fabricated = synthetic_data_issue(code)
-                if fabricated:
-                    success, output_msg = False, fabricated
-                elif steps:
-                    success, output_msg = repl.execute_edit(code, steps)
-                else:
-                    success, output_msg = repl.execute_snippet(code)
+                with timing.stage("exec"):
+                    if fabricated:
+                        success, output_msg = False, fabricated
+                    elif steps:
+                        success, output_msg = repl.execute_edit(code, steps)
+                    else:
+                        success, output_msg = repl.execute_snippet(code)
                 slide_added = len(repl.prs.slides) > slides_before
-                if success and slide_added:
-                    slide_text = " ".join(
-                        sh.text_frame.text for s in list(repl.prs.slides)[slides_before:] for sh in s.shapes if sh.has_text_frame
-                    )
-                    missing = [t for t in required_text if t and t not in slide_text]
-                    if missing:
-                        if steps:
-                            repl.restore_slide(steps)
-                        else:
-                            repl._drop_slides_from(slides_before)
-                        success = False
-                        slide_added = bool(steps)
-                        output_msg = f"The slide is missing required content: {missing}."
                 if trace is not None:
                     exec_activity = trace.add_activity(
                         "slide_exec", "slide_repl", start=start, label=label, success=success,
@@ -297,9 +310,9 @@ class PresentationDesigner:
                 # ask_code already appended this attempt's reply to messages
                 if success and slide_added:
                     steps.append(code)
-                    issues = self._review_slide(repl, label, review_focus, trace)
+                    issues, shot = self._review_slide(repl, label, review_focus, trace)
                     if best is None or len(issues) < len(best[0]):
-                        best = (issues, list(steps), self._last_shot)
+                        best = (issues, list(steps), shot)
                     if issues and reviews < MAX_SLIDE_REVIEW_ROUNDS:
                         reviews += 1
                         purpose = "slide_review_revision"
@@ -307,6 +320,7 @@ class PresentationDesigner:
                         continue
                     return self._keep_best(repl, label, steps, best, speaker_notes)
                 failures += 1
+                timing.mark("slide_attempt_failed", fabricated=bool(fabricated), edit=bool(steps))
                 purpose = "slide_exec_retry"
                 if failures < MAX_SLIDE_EXEC_FAILURES:
                     logger.warning(f"{label} attempt failed ({output_msg}). Retrying with self-healing feedback...")
@@ -346,22 +360,19 @@ class PresentationDesigner:
         whether it is free of overlapping and off-slide elements (False sends it to the split path)."""
         issues, best_steps, shot = best
         if len(best_steps) < len(steps):
+            timing.mark("edit_discarded", edits=len(steps) - len(best_steps))
             log_llm(f"{label}: kept the best version ({len(issues)} fixes open, after {len(best_steps) - 1} edits) "
                     f"instead of the last of {len(steps) - 1} edits")
             repl.restore_slide(best_steps)
             steps[:] = best_steps
-        if shot and shot not in self._accepted_shots:
-            self._accepted_shots.append(shot)  # kept slides count for the reviewer's variety check too
+        with self._shots_lock:
+            if shot and shot not in self._accepted_shots:
+                self._accepted_shots.append(shot)  # kept slides count for the reviewer's variety check too
+        # What replaying this slide into the real deck needs: its code and the scope that code reads
+        repl.kept_slide = {"steps": list(steps), "scope": {k: repl.scope.get(k) for k in SLIDE_SCOPE_KEYS}}
         if speaker_notes:
             repl.prs.slides[-1].notes_slide.notes_text_frame.text = speaker_notes
         return not layout_issues(repl.prs.slides[-1])
-
-    def _first_attempt(self, system: str, prompt: str, label: str, trace, artifact: str, used) -> tuple:
-        """A slide's first code attempt, run on a prefetch thread: (code, the conversation it extends)."""
-        messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
-        code = ask_code(self.code_client, self.model_name, messages, f"{label} slide code", max_tokens=16384,
-                        trace=trace, agent="slide_builder", artifact=artifact, purpose="generate", used=used)
-        return code, messages
 
     def _screenshot_last_slide(self, repl: SlideDeckRepl, label: str) -> Optional[str]:
         """PNG of the deck's newest slide, or None when rendering is unavailable. Only that slide is rendered:
@@ -369,7 +380,7 @@ class PresentationDesigner:
         # In the job folder, not the node's /tmp: LibreOffice could not write its PDF there on Expanse
         # (0x507 Io Access, run 49088b7e); the screenshots also stay with the job for inspection
         review_dir = os.path.join(os.getcwd(), "tmp", "slide_review",
-                                  os.path.splitext(os.path.basename(repl.output_path))[0])
+                                  os.path.splitext(os.path.basename(repl.output_path))[0], getattr(repl, "asset_subdir", ""))
         os.makedirs(review_dir, exist_ok=True)
         deck = os.path.join(review_dir, "review_slide.pptx")
         repl.prs.save(deck)
@@ -382,28 +393,29 @@ class PresentationDesigner:
         pngs = render_deck_pngs(deck, review_dir)
         if not pngs:
             return None
-        self._shots_taken += 1
-        shot = os.path.join(review_dir, f"shot_{self._shots_taken:03d}.png")
+        repl.shots_taken = getattr(repl, "shots_taken", 0) + 1
+        shot = os.path.join(review_dir, f"shot_{repl.shots_taken:03d}.png")
         shutil.copyfile(pngs[-1], shot)  # the renderer reuses its file names
         return shot
 
-    def _review_slide(self, repl: SlideDeckRepl, label: str, focus: str, trace=None) -> List[str]:
+    def _review_slide(self, repl: SlideDeckRepl, label: str, focus: str, trace=None) -> tuple:
         """Fixes for the deck's last slide: overlapping or off-slide elements from shape geometry (always), plus
         the vision reviewer's verdict on a rendered screenshot shown next to the earlier slides for variety.
         The vision part is skipped without a client or renderer, or on a reviewer error: a review must never
-        cost the slide. Returns [] when the slide is accepted."""
+        cost the slide. Returns (fixes, screenshot); no fixes when the slide is accepted."""
         start = now_iso()
         issues = layout_issues(repl.prs.slides[-1])
         polish: List[str] = []
-        shot = self._screenshot_last_slide(repl, label) if self.client is not None else None
-        self._last_shot = shot
+        with timing.stage("render"):
+            shot = self._screenshot_last_slide(repl, label) if self.client is not None else None
         if shot:
             try:
-                review = self.client.chat.completions.create(
-                    model=self.reviewer_model, response_model=SlideReview, max_retries=2, max_tokens=8192,
-                    messages=build_slide_review_messages(label, focus, image_url(shot), [image_url(p) for p in self._accepted_shots[-3:]]),
-                    **llm_kwargs(self.reviewer_model),
-                )
+                with timing.stage("review"):
+                    review = self.client.chat.completions.create(
+                        model=self.reviewer_model, response_model=SlideReview, max_retries=2, max_tokens=8192,
+                        messages=build_slide_review_messages(label, focus, image_url(shot), [image_url(p) for p in self._recent_shots()]),
+                        **llm_kwargs(self.reviewer_model),
+                    )
                 # Only concrete blocking issues send the slide back: a bare "not acceptable" sent back
                 # "Improve the slide's readability." and every slide was rejected every round (run ab697516)
                 issues += [i for i in review.issues if i.strip()]
@@ -411,14 +423,43 @@ class PresentationDesigner:
             except Exception as err:
                 logger.warning(f"Slide review failed for {label}, keeping the slide: {err}")
             if not issues:
-                self._accepted_shots.append(shot)  # earlier slides shown to later reviews, for variety
+                with self._shots_lock:
+                    self._accepted_shots.append(shot)  # earlier slides shown to later reviews, for variety
         log_llm(f"{label} review ({'screenshot + geometry' if shot else 'geometry only'}): "
                 + ("accepted" if not issues else f"{len(issues)} fixes: " + " | ".join(issues))[:600]
                 + (f" (polish, not sent back: {len(polish)})" if polish else ""))
         if trace is not None:
             trace.add_activity("slide_review", "slide_reviewer", start=start, label=label, model=self.reviewer_model,
                                acceptable=not issues, issues=issues, polish=polish)
-        return issues
+        return issues, shot
+
+    def _recent_shots(self) -> List[str]:
+        with self._shots_lock:
+            return self._accepted_shots[-3:]
+
+    def _build_planned_slide(self, output_path: str, artifacts: Dict[str, str], plan: LessonPlan, idx: int, spec: LessonSlide,
+                             solution_code: str, telemetry: Dict[str, Any], trace, used) -> List[Dict[str, Any]]:
+        """Builds, reviews and (when still crowded) splits one planned slide in its own scratch deck, on a worker
+        thread. Returns what each kept slide needs to be replayed into the real deck: code steps, scope, notes.
+        The scratch deck is never saved to output_path; its charts and screenshots get a folder of their own."""
+        with timing.stage("slide", slide=idx, section=spec.section):
+            return self._build_planned_slide_timed(output_path, artifacts, plan, idx, spec, solution_code, telemetry,
+                                                   trace, used)
+
+    def _build_planned_slide_timed(self, output_path: str, artifacts: Dict[str, str], plan: LessonPlan, idx: int,
+                                   spec: LessonSlide, solution_code: str, telemetry: Dict[str, Any], trace,
+                                   used) -> List[Dict[str, Any]]:
+        scratch = SlideDeckRepl(output_path, telemetry, solution_code, artifacts=artifacts, asset_subdir=f"s{idx}")
+        _, _, prompt = self._prepare_slide_prompt(scratch, spec, plan, idx, solution_code, telemetry)
+        label = f"Slide {idx} ('{spec.title}')"
+        logger.info(f"Building plan slide {idx}/{len(plan.slides)} [{spec.section}]: '{spec.title}'...")
+        fits = self._build_slide(scratch, SLIDE_BUILDER_SYSTEM, prompt, label, trace=trace, artifact=f"slide_s{idx}",
+                                 used=used, review_focus=spec.teaching_point, speaker_notes=spec.speaker_notes)
+        kept = [scratch.kept_slide]
+        if not fits:
+            kept = self._replace_with_split(scratch, spec, plan, idx, solution_code, telemetry, trace, used) or kept
+        return [{**k, "notes": s.notes_slide.notes_text_frame.text if s.has_notes_slide else ""}
+                for k, s in zip(kept, scratch.prs.slides)]
 
     def generate_presentation_deck(
         self,
@@ -428,7 +469,8 @@ class PresentationDesigner:
         telemetry: Dict[str, Any],
         output_path: str,
         artifacts: Optional[Dict[str, str]] = None,
-        trace=None
+        trace=None,
+        *, educator_requests: Optional[List[str]] = None
     ) -> Optional[str]:
         """
         Plans the week as a lesson (goal -> overview -> method -> why -> application), then builds a title slide,
@@ -444,10 +486,12 @@ class PresentationDesigner:
             problem_formulation=problem_formulation,
             solution_code=solution_code,
             telemetry=telemetry,
-            artifacts=artifacts
+            artifacts=artifacts,
+            educator_requests=educator_requests
         )
         if not plan:
             raise RuntimeError(f"Lesson planning failed to generate a plan for '{module.title}'.")
+        gates.run_gate("G4 numbers", lambda: gates.numbers_gate(plan, telemetry), trace)
         plan_entity = None
         if trace is not None:
             plan_entity = trace.add_entity("lesson_plan", plan.model_dump_json(indent=2), ext="json")
@@ -456,75 +500,56 @@ class PresentationDesigner:
                 trace.relate("wasDerivedFrom", generatedEntity=plan_entity, usedEntity=trace.latest["solution"])
 
         self._accepted_shots = []
-        with tempfile.TemporaryDirectory() as temp_dir:
-            repl = SlideDeckRepl(
-                output_path=output_path,
-                telemetry=telemetry,
-                solution_code=solution_code,
-                temp_dir=temp_dir,
-                artifacts=artifacts
-            )
-            slide_kit = repl.scope["slide_kit"]
+        repl = SlideDeckRepl(
+            output_path=output_path,
+            telemetry=telemetry,
+            solution_code=solution_code,
+            artifacts=artifacts
+        )
+        slide_kit = repl.scope["slide_kit"]
 
-            logger.info(f"[Slide 1] Building Title & Domain Motivation Slide for '{plan.deck_title}'...")
-            slide_kit.add_title_slide(repl.prs, title=plan.deck_title, subtitle=f"{plan.domain_subtitle} — Week {module.week}")
-            # Each slide's prompt is self-contained (it carries the deck outline), so every first attempt is requested
-            # up front and generated in parallel (capped per model by ai_setup.MODEL_SLOTS); slides are then built,
-            # run and reviewed in order, so retries and revisions stay one conversation per slide.
-            jobs = []
-            for idx, spec in enumerate(plan.slides, 1):
-                recipe_code = self._get_matching_recipe(spec.title, spec.visual.suggested_recipe_query or spec.visual.visual_idea)
-                # Code only ever comes from the verified solution, and only on application slides
-                function_name, excerpt = (solution_excerpt(solution_code, spec.code_function)
-                                          if spec.section == "application" and spec.code_function else (None, ""))
-                builder_prompt = build_lesson_slide_prompt(
-                    spec, plan, idx, recipe_code, artifacts=repl.artifacts, telemetry=telemetry,
-                    code_function_name=function_name, solution_code_excerpt=excerpt,
-                )
-                jobs.append((idx, spec, function_name, excerpt, builder_prompt))
+        logger.info(f"[Slide 1] Building Title & Domain Motivation Slide for '{plan.deck_title}'...")
+        slide_kit.add_title_slide(repl.prs, title=plan.deck_title, subtitle=f"{plan.domain_subtitle} — Week {module.week}")
+        # Each slide is built and reviewed in its own scratch deck on a worker thread (capped per model by
+        # ai_setup.MODEL_SLOTS), then replayed here in plan order, so the slowest slide never holds up the rest
+        used = [plan_entity] if plan_entity else []
+        built = 0
+        with timing.stage("build_slides", slides=len(plan.slides)), ThreadPoolExecutor(max_workers=SLIDE_WORKERS) as pool:
+            # Each task runs in a copy of this context, so its timing stages stay under this week's deck
+            tasks = [pool.submit(contextvars.copy_context().run, self._build_planned_slide, output_path, repl.artifacts,
+                                 plan, idx, spec, solution_code, telemetry, trace, used)
+                     for idx, spec in enumerate(plan.slides, 1)]
+            for idx, task in enumerate(tasks, 1):
+                count = len(repl.prs.slides)
+                try:
+                    for kept in task.result():
+                        repl.scope.update(kept["scope"])
+                        repl.add_slide_from(kept["steps"])
+                        if kept["notes"]:
+                            repl.prs.slides[-1].notes_slide.notes_text_frame.text = kept["notes"]
+                    built += 1
+                except Exception as err:
+                    # One bad chart used to fail the whole week, whose code was already verified and saved
+                    timing.mark("slide_skipped", slide=idx)
+                    logger.warning(f"Skipping plan slide {idx}: {err}")
+                    repl._drop_slides_from(count)  # a half-replayed slide
 
-            built = 0
-            with ThreadPoolExecutor(max_workers=SLIDE_PREFETCH_WORKERS) as pool:
-                used = [plan_entity] if plan_entity else []
-                prefetched = {idx: pool.submit(self._first_attempt, SLIDE_BUILDER_SYSTEM, prompt,
-                                               f"Slide {idx} ('{spec.title}')", trace, f"slide_s{idx}", used)
-                              for idx, spec, _, _, prompt in jobs}
-                for idx, spec, function_name, excerpt, builder_prompt in jobs:
-                    logger.info(f"[Slide {len(repl.prs.slides) + 1}] Building plan slide {idx}/{len(plan.slides)} [{spec.section}]: '{spec.title}'...")
-                    repl.scope.update(
-                        slide_spec=spec,
-                        code_function_name=function_name,
-                        solution_excerpt=excerpt or "# (no verified code for this slide)",
-                    )
-                    try:
-                        fits = self._build_slide(
-                            repl, SLIDE_BUILDER_SYSTEM, builder_prompt, f"Slide {idx} ('{spec.title}')",
-                            trace=trace, artifact=f"slide_s{idx}", used=used,
-                            review_focus=spec.teaching_point, speaker_notes=spec.speaker_notes,
-                            prefetched=prefetched[idx],
-                        )
-                        built += 1
-                    except RuntimeError as err:
-                        # One bad chart used to fail the whole week, whose code was already verified and saved
-                        logger.warning(f"Skipping plan slide {idx}: {err}")
-                        continue
-                    if not fits:
-                        self._replace_with_split(repl, spec, plan, idx, solution_code, telemetry, trace, used)
+        if built < len(plan.slides) / 2:
+            raise RuntimeError(f"Only {built} of {len(plan.slides)} planned slides could be built for '{plan.deck_title}'.")
+        logger.info(f"[Slide {len(repl.prs.slides) + 1}] Adding Takeaways Slide...")
+        slide_kit.add_card_slide(
+            repl.prs,
+            title="Key Takeaways",
+            subtitle=plan.domain_subtitle,
+            category="SUMMARY",
+            cards=[{"title": f"Takeaway {i}", "body": t} for i, t in enumerate(plan.takeaways, 1)],
+        )
+        repl.prs.slides[-1].notes_slide.notes_text_frame.text = "\n".join(plan.takeaways)
 
-            if built < len(plan.slides) / 2:
-                raise RuntimeError(f"Only {built} of {len(plan.slides)} planned slides could be built for '{plan.deck_title}'.")
-            logger.info(f"[Slide {len(repl.prs.slides) + 1}] Adding Takeaways Slide...")
-            slide_kit.add_card_slide(
-                repl.prs,
-                title="Key Takeaways",
-                subtitle=plan.domain_subtitle,
-                category="SUMMARY",
-                cards=[{"title": f"Takeaway {i}", "body": t} for i, t in enumerate(plan.takeaways, 1)],
-            )
-            repl.prs.slides[-1].notes_slide.notes_text_frame.text = "\n".join(plan.takeaways)
-
-            if not repl.finalize():
-                logger.warning(f"Presentation deck could not be saved to {output_path}")
-                return None
-            logger.info(f"Successfully saved 16:9 presentation deck: {output_path} ({os.path.getsize(output_path)} bytes, {len(repl.prs.slides)} slides)")
-            return output_path
+        with timing.stage("save_deck"):
+            saved = repl.finalize()
+        if not saved:
+            logger.warning(f"Presentation deck could not be saved to {output_path}")
+            return None
+        logger.info(f"Successfully saved 16:9 presentation deck: {output_path} ({os.path.getsize(output_path)} bytes, {len(repl.prs.slides)} slides)")
+        return output_path

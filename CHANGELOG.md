@@ -4,6 +4,30 @@ All notable changes to the **Smart Curriculum Designer** project will be documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-11
+
+### Added
+
+- **Assistant.** A chat assistant in the portal that plans a course with you in plain language, finds and downloads a dataset or uses one you already have, submits the run, re-runs only the lesson-building phase of a finished run, and walks you through the Lesson Review's findings.
+- **Courses page with student and teacher packs.** Every finished run is listed with its files. Each module gets a ready-to-run student pack (overview, starter code, tests, slides, `requirements.txt`, a README, and exactly the run data the exercise reads) and a teacher pack that adds the solution. A pack is only kept after its tests run in a clean folder.
+- **Lesson Review.** After a run, a separate job scores every finished week against a teaching rubric with an AI judge from a third model family, checks which tests assess each learning objective, checks that the starter code's tests unlock step by step, and runs a simulated-learner quiz before and after the slides. Results are in `exercises/evaluation/` as plain-English findings you can accept, edit or dismiss; accepted findings can be sent as a revision, which runs as a new job. The review only reports and never changes the materials.
+- **Quality gates** between lesson-building steps, recorded in each week's log, trace and `{module}_gates.json` without changing generation.
+- **Run timings** (`timing_summary.json`) for the lesson-building phase, the Lesson Review and revisions.
+- **Sign-in with your Tapis session.** If the portal finds an active Tapis session in your browser, it signs you in without asking for a token.
+
+### Changed
+
+- **Slides are built by `qwen3-small`** by default, and decks are built in parallel. The previous default was `deepseek-v4-flash`; set `llm_models.slides` to go back.
+- **A finished run's vision results can be reused.** A new curriculum, or a re-run of the lesson-building phase, can start from an earlier run's vision pipeline outputs instead of running it again.
+- **Username and password sign-in** uses Tapis's OAuth2 endpoint, as the old token endpoint started rejecting these requests.
+
+### Known issues
+
+- **The new slide model was not A/B tested** against the previous one before release.
+- **Shared AI capacity.** All portal users share the project's AI access, so courses take longer when many are being built at the same time.
+
+---
+
 ## [1.1.0] - 2026-11-13
 
 ### Added

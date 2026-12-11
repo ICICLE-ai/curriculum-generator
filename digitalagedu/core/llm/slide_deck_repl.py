@@ -2,16 +2,74 @@ import os
 import sys
 import json
 import logging
-import tempfile
+import threading
 import traceback
 from typing import Dict, Any, List, Optional, Tuple
 
+from digitalagedu.core import timing
 from digitalagedu.core.llm import slide_kit
+from digitalagedu.core.llm.sandbox import clean_code_snippet
 from digitalagedu.core.writer import retry_eio
 from digitalagedu.core.llm.visuals import visual_kit
 from digitalagedu.core.llm.presentation_prompts import SUBPROCESS_TIMEOUT_SECONDS
 
 logger = logging.getLogger(__name__)
+
+# Slide code runs on process-wide state (pyplot, visual_kit.output_dir, ASSET_SEARCH_DIRS, redirected stdout), so
+# decks built on parallel threads take turns running code; re-entrant because edits and restores run snippets.
+# Model calls never hold it: running a slide takes seconds, the calls minutes.
+EXEC_LOCK = threading.RLock()
+
+
+class _ThreadCapture:
+    """sys.stdout/stderr while slide code runs: the running thread's writes go to `buf`, other threads' (the parallel
+    slides' LLM log lines) to the real stream; redirect_stdout alone is process-wide and swallowed them."""
+
+    def __init__(self, real, buf):
+        self.real, self.buf, self.owner = real, buf, threading.get_ident()
+
+    def write(self, text):
+        return (self.buf if threading.get_ident() == self.owner else self.real).write(text)
+
+    def flush(self):
+        self.real.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+
+def _first_image(folder: Optional[str]) -> Optional[str]:
+    if folder and os.path.isdir(folder):
+        return next((os.path.join(folder, f) for f in os.listdir(folder) if f.lower().endswith((".jpg", ".png", ".jpeg"))), None)
+    return None
+
+
+def _add_contrastive_artifacts(artifacts: Dict[str, str], telemetry: Optional[Dict[str, Any]], check_exists: bool = False) -> None:
+    contrastive = telemetry.get("contrastive_samples", {}) if isinstance(telemetry, dict) else {}
+    for key in ("top_success", "hard_failure"):
+        path = (contrastive.get(key) or {}).get("image_path")
+        if key not in artifacts and path:
+            p = str(path)
+            if not check_exists or os.path.exists(p):
+                artifacts[key] = p
+
+
+def collect_deck_artifacts(telemetry_dir: Optional[str], telemetry: Dict[str, Any]) -> Dict[str, str]:
+    """Authentic pipeline fixtures (raw/mask samples, contrastive pair) offered to the slide builder."""
+    artifacts: Dict[str, str] = {}
+    if telemetry_dir:
+        raw = _first_image(os.path.join(telemetry_dir, "images", "raw"))
+        mask = _first_image(os.path.join(telemetry_dir, "images", "masks"))
+        if raw:
+            artifacts["raw_sample"] = raw
+        if mask:
+            artifacts["mask_sample"] = mask
+        # Real run data for slide charts (slides must never plot simulated data)
+        for key, name in (("results_csv", "results.csv"), ("confusion_matrix", "eval_confusion_matrix.png")):
+            if os.path.isfile(os.path.join(telemetry_dir, name)):
+                artifacts[key] = os.path.join(telemetry_dir, name)
+    _add_contrastive_artifacts(artifacts, telemetry)
+    return artifacts
 
 
 class SafeTelemetryDict(dict):
@@ -61,13 +119,16 @@ class SlideDeckRepl:
         output_path: str,
         telemetry: Dict[str, Any],
         solution_code: str,
-        temp_dir: str,
-        artifacts: Optional[Dict[str, str]] = None
+        temp_dir: Optional[str] = None,
+        artifacts: Optional[Dict[str, str]] = None,
+        asset_subdir: str = ""
     ):
         self.output_path = output_path
+        self.asset_subdir = asset_subdir  # parallel slide builds save charts in their own folder, so names cannot clash
+        self.shots_taken = 0  # review screenshots of this deck, for numbering them
+        self.kept_slide: Dict[str, Any] = {}  # code steps and scope of the slide the builder last kept
         self.telemetry = telemetry
         self.solution_code = solution_code
-        self.temp_dir = temp_dir
         self.history: List[str] = []
 
         # Local execution namespace
@@ -79,11 +140,9 @@ class SlideDeckRepl:
         self.prs.slide_width = Inches(slide_kit.SLIDE_WIDTH_INCHES)
         self.prs.slide_height = Inches(slide_kit.SLIDE_HEIGHT_INCHES)
 
-        assets_dir = os.path.join(os.path.dirname(os.path.abspath(output_path)), "presentation_assets")
+        assets_dir = os.path.join(os.path.dirname(os.path.abspath(output_path)), "presentation_assets", asset_subdir)
         os.makedirs(assets_dir, exist_ok=True)
-        visual_kit.output_dir = assets_dir
-        from digitalagedu.core.llm.slide_kit import media as slide_media
-        slide_media.ASSET_SEARCH_DIRS[:] = [assets_dir]  # pairs with safe_plt_savefig's redirect below
+        self.assets_dir = assets_dir
 
         # Wrap prs.save so any unqualified filename or call targets self.output_path
         orig_prs_save = self.prs.save
@@ -108,33 +167,12 @@ class SlideDeckRepl:
             os.path.abspath("./output"),
         ]
 
-        if "raw_sample" not in self.artifacts:
-            for root in potential_roots:
-                raw_dir = os.path.join(root, "images", "raw")
-                if os.path.isdir(raw_dir):
-                    files = [os.path.join(raw_dir, f) for f in os.listdir(raw_dir) if f.lower().endswith((".jpg", ".png", ".jpeg"))]
-                    if files:
-                        self.artifacts["raw_sample"] = files[0]
-                        break
-
-        if "mask_sample" not in self.artifacts:
-            for root in potential_roots:
-                mask_dir = os.path.join(root, "images", "masks")
-                if os.path.isdir(mask_dir):
-                    files = [os.path.join(mask_dir, f) for f in os.listdir(mask_dir) if f.lower().endswith((".png", ".jpg", ".jpeg"))]
-                    if files:
-                        self.artifacts["mask_sample"] = files[0]
-                        break
-
-        contrastive = telemetry.get("contrastive_samples", {}) if isinstance(telemetry, dict) else {}
-        if "top_success" not in self.artifacts and contrastive.get("top_success", {}).get("image_path"):
-            p = str(contrastive["top_success"]["image_path"])
-            if os.path.exists(p):
-                self.artifacts["top_success"] = p
-        if "hard_failure" not in self.artifacts and contrastive.get("hard_failure", {}).get("image_path"):
-            p = str(contrastive["hard_failure"]["image_path"])
-            if os.path.exists(p):
-                self.artifacts["hard_failure"] = p
+        for key, subdir in (("raw_sample", "raw"), ("mask_sample", "masks")):
+            if key not in self.artifacts:
+                found = next((_first_image(os.path.join(root, "images", subdir)) for root in potential_roots), None)
+                if found:
+                    self.artifacts[key] = found
+        _add_contrastive_artifacts(self.artifacts, telemetry, check_exists=True)
 
         # Matplotlib headless setup
         import matplotlib
@@ -142,15 +180,17 @@ class SlideDeckRepl:
         import matplotlib.pyplot as plt
         import numpy as np
 
-        # Wrap plt.savefig so any unqualified filename writes into assets_dir
-        orig_plt_savefig = plt.savefig
+        # Wrap plt.savefig so any unqualified filename writes into assets_dir; decks share pyplot, so each
+        # deck's wrapper (around the real savefig, never another wrapper) is installed while its code runs
+        orig_plt_savefig = getattr(plt.savefig, "orig", plt.savefig)
         def safe_plt_savefig(fname, *args, **kwargs):
             if isinstance(fname, str) and not os.path.isabs(fname):
                 fname = os.path.join(assets_dir, fname)
             if isinstance(fname, str):
                 os.makedirs(os.path.dirname(fname) or ".", exist_ok=True)
             return orig_plt_savefig(fname, *args, **kwargs)
-        plt.savefig = safe_plt_savefig
+        safe_plt_savefig.orig = orig_plt_savefig
+        self._plt, self._safe_savefig = plt, safe_plt_savefig
 
         # Register in sys.modules so 'import slide_kit' and 'import visual_kit' work directly
         sys.modules["slide_kit"] = slide_kit
@@ -179,6 +219,15 @@ class SlideDeckRepl:
             "visual_assets": self.visual_assets,
             "slides": [],
         }
+        with EXEC_LOCK:
+            self._bind_globals()
+
+    def _bind_globals(self) -> None:
+        """Points the process-wide asset settings at this deck; call while holding EXEC_LOCK."""
+        from digitalagedu.core.llm.slide_kit import media as slide_media
+        visual_kit.output_dir = self.assets_dir
+        slide_media.ASSET_SEARCH_DIRS[:] = [self.assets_dir]  # pairs with safe_plt_savefig's redirect
+        self._plt.savefig = self._safe_savefig
 
     def get_deck_summary(self) -> str:
         """Returns a concise summary of existing slides in the deck to prevent duplication."""
@@ -213,23 +262,30 @@ class SlideDeckRepl:
     def restore_slide(self, steps: List[str]) -> None:
         """Rebuilds the deck's last slide by running the code that built it and then each kept edit, in order.
         Slide code only reads the run's data, so replaying it gives back the same slide."""
-        self._drop_slides_from(len(self.prs.slides) - 1)
-        for i, code in enumerate(steps):
-            ok, message = self.execute_snippet(code, auto_build=i == 0)
-            if not ok:
-                raise RuntimeError(f"Could not rebuild the slide from its code (step {i + 1}): {message}")
+        with EXEC_LOCK:
+            self._drop_slides_from(len(self.prs.slides) - 1)
+            self.add_slide_from(steps)
+
+    def add_slide_from(self, steps: List[str]) -> None:
+        """Appends a slide by running the code that built it and then each kept edit, in order."""
+        with EXEC_LOCK:
+            for i, code in enumerate(steps):
+                ok, message = self.execute_snippet(code, auto_build=i == 0)
+                if not ok:
+                    raise RuntimeError(f"Could not rebuild the slide from its code (step {i + 1}): {message}")
 
     def execute_snippet(self, code_snippet: str, auto_build: bool = True) -> Tuple[bool, str]:
+        with timing.waited(EXEC_LOCK, "exec_lock_wait"):
+            self._bind_globals()
+            return self._run_snippet(code_snippet, auto_build)
+
+    def _run_snippet(self, code_snippet: str, auto_build: bool) -> Tuple[bool, str]:
         """
         Executes a Python code chunk within the persistent presentation scope.
         Returns (success: bool, output_or_error_message: str). With auto_build, code that only defines a slide
         function (build_slide, ...) has it called; edits pass False, since they add no slide by design.
         """
-        cleaned = code_snippet.strip()
-        if cleaned.startswith("```python"):
-            cleaned = cleaned[len("```python"):].strip()
-        elif cleaned.startswith("```"):
-            cleaned = cleaned[3:].strip()
+        cleaned = clean_code_snippet(code_snippet)
         if cleaned.endswith("```"):
             cleaned = cleaned[:-3].strip()
 
@@ -242,7 +298,7 @@ class SlideDeckRepl:
 
         slides_before = len(self.prs.slides)
         try:
-            with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+            with redirect_stdout(_ThreadCapture(sys.stdout, stdout_buf)), redirect_stderr(_ThreadCapture(sys.stderr, stderr_buf)):
                 exec(cleaned, self.scope)
 
                 # Auto-call defined slide generator function if slides were not added
@@ -330,33 +386,31 @@ def execute_presentation_code_sandbox(
     Executes a script and calls build_presentation(prs, slide_kit, visual_kit, telemetry, solution_code) if defined.
     """
     try:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            repl = SlideDeckRepl(
-                output_path=output_path,
-                telemetry=telemetry or {},
-                solution_code=solution_code,
-                temp_dir=temp_dir
-            )
-            ok, msg = repl.execute_snippet(python_code)
-            if not ok:
-                return False, msg
+        repl = SlideDeckRepl(
+            output_path=output_path,
+            telemetry=telemetry or {},
+            solution_code=solution_code,
+        )
+        ok, msg = repl.execute_snippet(python_code)
+        if not ok:
+            return False, msg
 
-            if "build_presentation" in repl.scope and callable(repl.scope["build_presentation"]):
-                try:
-                    repl.scope["build_presentation"](
-                        prs=repl.prs,
-                        slide_kit=repl.scope["slide_kit"],
-                        visual_kit=repl.scope["visual_kit"],
-                        telemetry=repl.safe_telemetry,
-                        solution_code=repl.solution_code
-                    )
-                except Exception as call_e:
-                    return False, f"build_presentation error: {call_e}\n{traceback.format_exc()}"
+        if "build_presentation" in repl.scope and callable(repl.scope["build_presentation"]):
+            try:
+                repl.scope["build_presentation"](
+                    prs=repl.prs,
+                    slide_kit=repl.scope["slide_kit"],
+                    visual_kit=repl.scope["visual_kit"],
+                    telemetry=repl.safe_telemetry,
+                    solution_code=repl.solution_code
+                )
+            except Exception as call_e:
+                return False, f"build_presentation error: {call_e}\n{traceback.format_exc()}"
 
-            saved = repl.finalize()
-            if not saved:
-                return False, "Failed to save generated presentation to disk."
-            return True, f"Successfully created presentation: {output_path}"
+        saved = repl.finalize()
+        if not saved:
+            return False, "Failed to save generated presentation to disk."
+        return True, f"Successfully created presentation: {output_path}"
     except Exception as e:
         return False, f"Sandbox error: {e}\n{traceback.format_exc()}"
 

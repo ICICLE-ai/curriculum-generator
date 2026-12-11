@@ -5,7 +5,8 @@ from typing import Dict, Any, List, Optional, Literal, Tuple
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from digitalagedu.core.llm.schemas import Module, ProblemStatementSchema
-from digitalagedu.core.llm.telemetry import build_telemetry_prompt_summary
+from digitalagedu.core.llm.context import educator_requests_block
+from digitalagedu.core.llm.telemetry import build_telemetry_prompt_summary, format_milestone_subsystems
 
 SUBPROCESS_TIMEOUT_SECONDS = 180
 
@@ -148,9 +149,12 @@ class LessonPlan(BaseModel):
     methods: List[str] = Field(
         ...,
         min_length=2,
-        max_length=4,
-        description="The 2 to 4 technologies or methods this module uses, in the order they are applied "
-                    "(e.g. 'DINOv2 self-supervised ViT', 'Logistic regression probe')."
+        # 5, not 4: every logged unknown-method rejection had 4 listed and a 5th it wanted to teach (a baseline,
+        # metrics, t-SNE); 5 methods x 2 slides still fits the 16-slide cap with goal, overview, why, 2 application
+        max_length=5,
+        description="The 2 to 5 technologies or methods this module uses, in the order they are applied "
+                    "(e.g. 'DINOv2 self-supervised ViT', 'Logistic regression probe'). A baseline or evaluation step "
+                    "the slides explain is a method too: list it here, or group it with the method it serves."
     )
     slides: List[LessonSlide] = Field(
         ...,
@@ -198,7 +202,9 @@ class LessonPlan(BaseModel):
             problems.append("set `section` to 'method' and `method` to one of `methods` on those slides; method slides now: "
                             + (", ".join(f"'{s.title}' -> {s.method!r}" for s in method_slides) or "none"))
         if unknown:
-            problems.append(f"method slides name {sorted(set(unknown))}, which match nothing in `methods` {self.methods}")
+            problems.append(f"method slides name {sorted(set(unknown))}, which match nothing in `methods` {self.methods}. "
+                            "Either add each to `methods` (at most 5; each needs 2 method slides), or set those slides' "
+                            "`method` to the listed method they support, or move them to another section")
         coded = [s.title for s in self.slides if s.code_function and s.section != "application"]
         if coded:
             problems.append(f"only application slides may set `code_function`; remove it from {coded}")
@@ -343,22 +349,19 @@ def build_lesson_plan_prompt(
     problem_formulation: ProblemStatementSchema,
     solution_code: str,
     telemetry: Dict[str, Any],
-    artifacts: Optional[Dict[str, str]] = None
+    artifacts: Optional[Dict[str, str]] = None,
+    *, educator_requests: Optional[List[str]] = None
 ) -> str:
     """Prompt for the lesson planner: the module, its verified solution, this run's telemetry and artifacts."""
     title = problem_formulation.title or module.title
     domain_ctx = problem_formulation.domain_context or module.context
     objectives = problem_formulation.learning_objectives or []
     focus = problem_formulation.suggested_focus or "Deep Learning & Model Architecture"
-    subsystems = [
-        f"- Milestone {sub.milestone_num}: {sub.title} ({sub.objective}) -> Components: "
-        + ", ".join(f"{c.kind} {c.name}: {c.signature}" for c in getattr(sub, "components", []))
-        for sub in (getattr(problem_formulation, "milestone_subsystems", None) or [])
-    ]
+    subsystems_text = format_milestone_subsystems(problem_formulation, style="compact")
     compact_solution = solution_code.strip()
 
     return f"""MODULE: {title} (Week {module.week}) | Difficulty: {module.difficulty.title()}
-{module.level_note()}DOMAIN APPLICATION: {domain_ctx}
+{module.level_note()}{module.course_context_block()}DOMAIN APPLICATION: {domain_ctx}
 CORE PROBLEM DIRECTIVE: {problem_formulation.problem_statement or ""}
 PEDAGOGICAL FOCUS: {focus}
 
@@ -366,7 +369,7 @@ LEARNING OBJECTIVES:
 {chr(10).join(f"- {o}" for o in objectives)}
 
 PIPELINE & SUBSYSTEM ARCHITECTURE:
-{chr(10).join(subsystems) or "Core computational pipeline"}
+{subsystems_text or "Core computational pipeline"}
 
 VERIFIED REFERENCE SOLUTION (what students implement):
 ```python
@@ -381,7 +384,7 @@ AVAILABLE AUTHENTIC PIPELINE ARTIFACTS:
 
 DIRECTIVE:
 Plan this week's lecture deck as 10 to 16 slides following the teaching order. Identify the methods the module relies
-on, explain each one before it is used, and finish by applying them to this run's data."""
+on, explain each one before it is used, and finish by applying them to this run's data.{educator_requests_block(educator_requests)}"""
 
 
 SLIDE_BUILDER_SYSTEM = """You are an expert Presentation Designer and Python Developer.

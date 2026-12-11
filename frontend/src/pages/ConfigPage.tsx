@@ -1,9 +1,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { CONFIG_FIELD_GUIDE, type FieldGuideEntry } from '../data/configFieldGuide';
 import { FieldHelpModal } from '../components/FieldHelpModal';
+import { PageHeader } from '../components/ui';
 import { getStoredToken } from '../utils/storage';
 import { parseJwt } from '../utils/jwt';
+import { cleanTapisUsername } from '../utils/format';
 import {
+  EXPANSE_SHARED_DATASETS_DIR,
   fetchAvailableDatasets,
   fetchSystemRootDir,
   type TapisDatasetItem,
@@ -14,7 +17,10 @@ import {
   type CurriculumModule,
   type CurriculumResource,
 } from '../presets';
-import { DEFAULT_LLM_MODELS, generateCurriculumYaml, type LlmModels } from '../utils/yamlGenerator';
+import { DEFAULT_LLM_MODELS, generateCurriculumYaml } from '../utils/yamlGenerator';
+import { fieldsTool, useScreenReport } from '../utils/assistant/screen';
+import { DEFAULT_DRAFT, editWeek, setWeek, setWeekPlan } from '../utils/assistant/draft';
+import { TOOL_DEFINITIONS } from '../utils/assistant/toolDefs';
 import {
   CourseDataSection,
   PipelineToolsSection,
@@ -23,6 +29,7 @@ import {
   LabExecutionSection,
   ConfigYamlPreview,
   CapsuleNav,
+  type SectionTab,
 } from '../components/config';
 
 interface ConfigPageProps {
@@ -34,9 +41,9 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
   const token = getStoredToken();
   const decoded = token ? parseJwt(token) : null;
   const username = decoded?.payload['tapis/username'] || (decoded?.payload.sub as string) || '';
-  const cleanUsername = username.includes('@') ? username.split('@')[0] : username;
+  const cleanUsername = cleanTapisUsername(username);
 
-  const [activeSection, setActiveSection] = useState<'project' | 'pipeline' | 'curriculum' | 'modules' | 'execution'>('project');
+  const [activeSection, setActiveSection] = useState<SectionTab>('project');
   const [activeHelpField, setActiveHelpField] = useState<FieldGuideEntry | null>(null);
 
   // Scanned cluster datasets & dynamic system root directory
@@ -76,9 +83,8 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
   const [selectedPreset, setSelectedPreset] = useState<string>(defaultKey);
   const [domain, setDomain] = useState<string>(initialPreset.domain);
   const [contextStatement, setContextStatement] = useState<string>(initialPreset.contextStatement);
-  const [useCase] = useState<string>('educational_curriculum');
+  const useCase = 'educational_curriculum';
   const [datasetPath, setDatasetPath] = useState<string>(initialPreset.datasetPath);
-  const [outputPath, setOutputPath] = useState<string>(initialPreset.outputPath);
 
   // 2. AI Vision Tools
   const [classificationActive, setClassificationActive] = useState<boolean>(true);
@@ -88,16 +94,15 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
   const [xaiActive, setXaiActive] = useState<boolean>(false);
 
   // 3. Lab Execution Settings
-  const [device] = useState<string>('cuda');
+  const device = 'cuda';
   const [batchSize, setBatchSize] = useState<number>(16);
   const [imageSize, setImageSize] = useState<number>(518);
   const [maxSamples, setMaxSamples] = useState<number | null>(null);
   const [seed, setSeed] = useState<number>(6767);
-  const [llmModels, setLlmModels] = useState<LlmModels>(DEFAULT_LLM_MODELS);
 
   // 4. Syllabus & Lessons
   const [subject, setSubject] = useState<string>(initialPreset.subject);
-  const [targetLevel, setTargetLevel] = useState<string>(initialPreset.targetLevel || 'Undergraduate / Grade 10');
+  const [targetLevel, setTargetLevel] = useState<string>(initialPreset.targetLevel || 'High School STEM (Grades 9-12)');
   const [modules, setModules] = useState<CurriculumModule[]>(initialPreset.modules);
   const [newObjectiveInputs, setNewObjectiveInputs] = useState<Record<number, string>>({});
   const [topicName, setTopicName] = useState<string>(initialPreset.topicName);
@@ -117,7 +122,6 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
       setDomain('');
       setContextStatement('');
       setDatasetPath('');
-      setOutputPath('');
       setSubject('');
       setTargetLevel('');
       setClassificationTask('');
@@ -146,14 +150,13 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
       if (matched) {
         dynamicDatasetPath = matched.clusterPath;
       } else if (systemRootDir) {
-        dynamicDatasetPath = `${systemRootDir}shared/smart_curriculum_designer_datasets/${preset.datasetFolder}`;
+        dynamicDatasetPath = `${systemRootDir}${EXPANSE_SHARED_DATASETS_DIR}/${preset.datasetFolder}`;
       }
     }
     setDatasetPath(dynamicDatasetPath);
 
-    setOutputPath(preset.outputPath);
     setSubject(preset.subject);
-    setTargetLevel(preset.targetLevel || 'Undergraduate / Grade 10');
+    setTargetLevel(preset.targetLevel || 'High School STEM (Grades 9-12)');
     setSegmentationPrompt(preset.segmentationPrompt);
     setClassificationTask(preset.classificationTask);
     setClassificationActive(true);
@@ -191,15 +194,14 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
   };
 
   // Dynamic Module Actions
-  const handleAddModule = () => {
-    const nextWeek = modules.length > 0 ? Math.max(...modules.map((m) => m.week)) + 1 : 1;
+  const handleAddModule = (weekNumber: number) => {
     const newModuleId = `custom_module_${modules.length + 1}`;
     setModules([
       ...modules,
       {
         id: newModuleId,
         title: `Custom Lesson ${modules.length + 1}`,
-        week: nextWeek,
+        week: weekNumber,
         context: 'Implement hands-on coding exercise and analyze model outputs.',
         difficulty: 'Intermediate',
         learning_outcomes: [
@@ -214,7 +216,7 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
     setModules(modules.filter((_, idx) => idx !== index));
   };
 
-  const handleUpdateModule = (index: number, field: keyof CurriculumModule, value: string | number) => {
+  const handleUpdateModule = (index: number, field: keyof CurriculumModule, value: string | number | undefined) => {
     setModules(
       modules.map((m, idx) => {
         if (idx !== index) return m;
@@ -283,7 +285,7 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
       contextStatement,
       useCase,
       datasetPath,
-      outputPath,
+      outputPath: './outputs',
       classificationActive,
       classificationTask,
       segmentationActive,
@@ -294,7 +296,7 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
       imageSize,
       maxSamples,
       seed,
-      llmModels,
+      llmModels: DEFAULT_LLM_MODELS,
       subject,
       targetLevel,
       modules,
@@ -307,7 +309,6 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
     contextStatement,
     useCase,
     datasetPath,
-    outputPath,
     classificationActive,
     classificationTask,
     segmentationActive,
@@ -318,7 +319,6 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
     imageSize,
     maxSamples,
     seed,
-    llmModels,
     subject,
     targetLevel,
     modules,
@@ -327,84 +327,152 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
     resources,
   ]);
 
+  const weeksCount = useMemo(() => new Set(modules.map((m) => m.week)).size, [modules]);
+  const datasetDisplayName = useMemo(() => {
+    const clean = datasetPath.replace(/\/+$/, '');
+    return clean ? clean.split('/').pop() || clean : '';
+  }, [datasetPath]);
+
+  // What the page helper may change here: form fields only (saving or submitting stays with the educator's buttons)
+  const configFields = fieldsTool('set_config_fields', 'Change fields of the course configuration form on this page. Only the fields you pass change.', {
+    domain: { type: 'string', maxLength: 200, description: 'Topic area of the images', set: setDomain },
+    contextStatement: { type: 'string', maxLength: 2000, description: 'What the course is about', set: setContextStatement },
+    subject: { type: 'string', maxLength: 200, set: setSubject },
+    targetLevel: { type: 'string', maxLength: 100, description: 'Student level, e.g. "Grade 10"', set: setTargetLevel },
+    datasetPath: { type: 'string', maxLength: 500, description: 'Cluster path of the image dataset', set: setDatasetPath },
+    topicName: { type: 'string', maxLength: 200, set: setTopicName },
+    topicDescription: { type: 'string', maxLength: 1000, set: setTopicDescription },
+    classificationActive: { type: 'boolean', set: setClassificationActive },
+    classificationTask: { type: 'string', maxLength: 500, description: 'What the classifier tells apart', set: setClassificationTask },
+    segmentationActive: { type: 'boolean', set: setSegmentationActive },
+    segmentationPrompt: { type: 'string', maxLength: 500, description: 'What to outline in each image', set: setSegmentationPrompt },
+    xaiActive: { type: 'boolean', description: 'Attention and Grad-CAM heatmaps', set: setXaiActive },
+    batchSize: { type: 'integer', minimum: 1, maximum: 256, set: setBatchSize },
+    seed: { type: 'integer', minimum: 0, maximum: 2147483647, set: setSeed },
+  });
+  const weekTools = TOOL_DEFINITIONS.filter((d) => ['set_week_plan', 'set_week', 'edit_week'].includes(d.function.name));
+  const sectionTool = {
+    type: 'function',
+    function: {
+      name: 'open_config_section',
+      description: 'Switch the page to one of its sections so the educator sees what you are talking about.',
+      parameters: { type: 'object', properties: { section: { type: 'string', enum: ['project', 'curriculum', 'modules', 'execution'] } }, required: ['section'] },
+    },
+  };
+  useScreenReport('Curriculum Config', { openSection: activeSection, generatedYaml: yamlOutput }, {
+    definitions: [configFields.definition, ...weekTools, sectionTool],
+    run: (name, args) => {
+      if (name === 'set_config_fields') return configFields.run(args);
+      if (name === 'open_config_section') {
+        const section = args.section as SectionTab;
+        if (!['project', 'curriculum', 'modules', 'execution'].includes(section)) return { ok: false, errors: ['unknown section'] };
+        setActiveSection(section);
+        return { ok: true };
+      }
+      // Same validation as the Assistant's week plan, applied to this page's modules
+      const base = { ...DEFAULT_DRAFT, modules };
+      const r =
+        name === 'set_week_plan' ? setWeekPlan(base, args.modules)
+        : name === 'set_week' ? setWeek(base, Number(args.week), args.modules)
+        : editWeek(base, Number(args.week), args.patch, args.module === undefined ? undefined : Number(args.module));
+      if (r.ok) {
+        setModules(r.draft.modules);
+        setActiveSection('modules');
+      }
+      return { ok: r.ok, errors: r.errors };
+    },
+  });
+
   return (
     <div className="page-container">
-      {/* Header */}
-      <div className="page-header">
-        <h1 className="page-title">Curriculum Designer Studio</h1>
-        <p className="page-description">
-          Configure an AI vision pipeline and multi-week curriculum. Preview, export to Tapis, and download the deployment YAML.
-        </p>
-      </div>
-
-      <div className="builder-grid-layout">
-        {/* Left Column: Form Sections Workspace */}
-        <div className="card">
-          {/* Navigation Capsule Bar */}
-          <CapsuleNav
-            activeSection={activeSection}
-            onSelectSection={setActiveSection}
-            modulesCount={modules.length}
+      {/* Header with Export & Submit Actions */}
+      <PageHeader
+        title="Curriculum Designer Studio"
+        description="Configure an AI vision pipeline and multi-week curriculum, then export to Tapis or download the YAML."
+        actions={
+          <ConfigYamlPreview
+            yamlContent={yamlOutput}
+            defaultConfigName={selectedPreset !== 'custom' ? `${selectedPreset}_config` : 'curriculum_config'}
+            onNavigateToSubmit={onNavigateToSubmit}
           />
+        }
+      />
 
-          {/* Section 1: Course & Data */}
+      {/* Left Stepper Rail + Borderless Main Canvas */}
+      <div className="config-studio-layout">
+        <CapsuleNav
+          activeSection={activeSection}
+          onSelectSection={setActiveSection}
+          modulesCount={modules.length}
+          summary={{
+            domain,
+            datasetName: datasetDisplayName,
+            weeksCount,
+            modulesCount: modules.length,
+          }}
+        />
+
+        <div className="flex-1" data-tour="config-content">
+          {/* Section 1: Course & Data (left) + AI Vision Tools (right) */}
           {activeSection === 'project' && (
-            <CourseDataSection
-              selectedPreset={selectedPreset}
-              onSelectPreset={handleSelectPreset}
-              domain={domain}
-              onChangeDomain={setDomain}
-              contextStatement={contextStatement}
-              onChangeContextStatement={setContextStatement}
-              datasetPath={datasetPath}
-              onChangeDatasetPath={setDatasetPath}
-              outputPath={outputPath}
-              onChangeOutputPath={setOutputPath}
-              availableDatasets={availableDatasets}
-              systemRootDir={systemRootDir}
-              isLoadingDatasets={isLoadingDatasets}
-              onOpenUrlTransferModal={loadDatasets}
-              renderHelpBtn={renderHelpBtn}
-            />
+            <div className="config-two-col">
+              <div className="card">
+                <CourseDataSection
+                  selectedPreset={selectedPreset}
+                  onSelectPreset={handleSelectPreset}
+                  domain={domain}
+                  onChangeDomain={setDomain}
+                  contextStatement={contextStatement}
+                  onChangeContextStatement={setContextStatement}
+                  datasetPath={datasetPath}
+                  onChangeDatasetPath={setDatasetPath}
+                  availableDatasets={availableDatasets}
+                  systemRootDir={systemRootDir}
+                  isLoadingDatasets={isLoadingDatasets}
+                  onOpenUrlTransferModal={loadDatasets}
+                  renderHelpBtn={renderHelpBtn}
+                />
+              </div>
+              <div className="card">
+                <PipelineToolsSection
+                  classificationActive={classificationActive}
+                  onChangeClassificationActive={setClassificationActive}
+                  classificationTask={classificationTask}
+                  onChangeClassificationTask={setClassificationTask}
+                  segmentationActive={segmentationActive}
+                  onChangeSegmentationActive={setSegmentationActive}
+                  segmentationPrompt={segmentationPrompt}
+                  onChangeSegmentationPrompt={setSegmentationPrompt}
+                  xaiActive={xaiActive}
+                  onChangeXaiActive={setXaiActive}
+                  renderHelpBtn={renderHelpBtn}
+                />
+              </div>
+            </div>
           )}
 
-          {/* Section 2: AI Vision Tools */}
-          {activeSection === 'pipeline' && (
-            <PipelineToolsSection
-              classificationActive={classificationActive}
-              onChangeClassificationActive={setClassificationActive}
-              classificationTask={classificationTask}
-              onChangeClassificationTask={setClassificationTask}
-              segmentationActive={segmentationActive}
-              onChangeSegmentationActive={setSegmentationActive}
-              segmentationPrompt={segmentationPrompt}
-              onChangeSegmentationPrompt={setSegmentationPrompt}
-              xaiActive={xaiActive}
-              onChangeXaiActive={setXaiActive}
-              renderHelpBtn={renderHelpBtn}
-            />
-          )}
-
-          {/* Section 3: Course Syllabus & Resources */}
+          {/* Section 2: Course Syllabus & Resources */}
           {activeSection === 'curriculum' && (
-            <CurriculumSyllabusSection
-              subject={subject}
-              onChangeSubject={setSubject}
-              targetLevel={targetLevel}
-              onChangeTargetLevel={setTargetLevel}
-              topicName={topicName}
-              onChangeTopicName={setTopicName}
-              topicDescription={topicDescription}
-              onChangeTopicDescription={setTopicDescription}
-              resources={resources}
-              onAddResource={handleAddResource}
-              onRemoveResource={handleRemoveResource}
-              onUpdateResource={handleUpdateResource}
-              renderHelpBtn={renderHelpBtn}
-            />
+            <div className="card">
+              <CurriculumSyllabusSection
+                subject={subject}
+                onChangeSubject={setSubject}
+                targetLevel={targetLevel}
+                onChangeTargetLevel={setTargetLevel}
+                topicName={topicName}
+                onChangeTopicName={setTopicName}
+                topicDescription={topicDescription}
+                onChangeTopicDescription={setTopicDescription}
+                resources={resources}
+                onAddResource={handleAddResource}
+                onRemoveResource={handleRemoveResource}
+                onUpdateResource={handleUpdateResource}
+                renderHelpBtn={renderHelpBtn}
+              />
+            </div>
           )}
 
-          {/* Section 4: Dedicated Weekly Labs & Modules Workspace */}
+          {/* Section 3: Dedicated Weekly Labs & Modules Workspace (borderless, week cards sit directly on canvas) */}
           {activeSection === 'modules' && (
             <WeeklyModulesSection
               modules={modules}
@@ -416,33 +484,31 @@ export const ConfigPage: React.FC<ConfigPageProps> = ({ onNavigateToSubmit, init
               newObjectiveInputs={newObjectiveInputs}
               setNewObjectiveInputs={setNewObjectiveInputs}
               renderHelpBtn={renderHelpBtn}
+              domain={domain}
+              contextStatement={contextStatement}
+              subject={subject}
+              targetLevel={targetLevel}
+              token={token}
             />
           )}
 
-          {/* Section 5: Lab Execution Settings */}
+          {/* Section 4: Lab Execution Settings */}
           {activeSection === 'execution' && (
-            <LabExecutionSection
-              llmModels={llmModels}
-              onChangeLlmModels={setLlmModels}
-              batchSize={batchSize}
-              onChangeBatchSize={setBatchSize}
-              imageSize={imageSize}
-              onChangeImageSize={setImageSize}
-              maxSamples={maxSamples}
-              onChangeMaxSamples={setMaxSamples}
-              seed={seed}
-              onChangeSeed={setSeed}
-              renderHelpBtn={renderHelpBtn}
-            />
+            <div className="card">
+              <LabExecutionSection
+                batchSize={batchSize}
+                onChangeBatchSize={setBatchSize}
+                imageSize={imageSize}
+                onChangeImageSize={setImageSize}
+                maxSamples={maxSamples}
+                onChangeMaxSamples={setMaxSamples}
+                seed={seed}
+                onChangeSeed={setSeed}
+                renderHelpBtn={renderHelpBtn}
+              />
+            </div>
           )}
         </div>
-
-        {/* Right Column: Live YAML Preview & Actions */}
-        <ConfigYamlPreview
-          yamlContent={yamlOutput}
-          defaultConfigName={selectedPreset !== 'custom' ? `${selectedPreset}_config` : 'curriculum_config'}
-          onNavigateToSubmit={onNavigateToSubmit}
-        />
       </div>
 
       {/* Field Level Guided Documentation Modal */}

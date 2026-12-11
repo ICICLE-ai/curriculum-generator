@@ -1,15 +1,22 @@
 import React, { useState, useEffect } from 'react';
+import { Loader2, ArrowRight } from 'lucide-react';
 import { getStoredToken } from '../utils/storage';
 import { parseJwt } from '../utils/jwt';
+import { cleanTapisUsername } from '../utils/format';
+import { buildJobPayload, DEFAULT_JOB_FIELDS } from '../utils/jobPayload';
 import {
   submitTapisJob,
   ensureRefreshToken,
   fetchUserConfigFiles,
+  fetchUserPhase1Archives,
   fetchSystemRootDir,
+  TAPIS_ARCHIVES_DIR,
   type TapisFileItem,
   type TapisJobSubmitPayload,
   type TapisJobSubmitResponse,
 } from '../services/tapis';
+import { PageHeader } from '../components/ui';
+import { fieldsTool, useScreenReport } from '../utils/assistant/screen';
 import {
   JobIdentitySection,
   JobClusterConfigSection,
@@ -25,58 +32,51 @@ export const SubmitJobPage: React.FC<SubmitJobPageProps> = ({ onJobSubmitted }) 
   const token = getStoredToken();
   const decoded = token ? parseJwt(token) : null;
   const username = decoded?.payload['tapis/username'] || (decoded?.payload.sub as string) || 'Authorized User';
-  const cleanUsername = username.includes('@') ? username.split('@')[0] : username;
+  const cleanUsername = cleanTapisUsername(username);
 
-  // Discovered config files in Tapis Files storage
   const [userConfigFiles, setUserConfigFiles] = useState<TapisFileItem[]>([]);
+  const [userArchives, setUserArchives] = useState<TapisFileItem[]>([]);
   const [systemRootDir, setSystemRootDir] = useState<string>('');
   const [isLoadingConfigs, setIsLoadingConfigs] = useState<boolean>(false);
+  const [isLoadingArchives, setIsLoadingArchives] = useState<boolean>(false);
+  const [selectedArchivePath, setSelectedArchivePath] = useState<string>('');
 
-  // Job Identification & Defaults
   const [jobName, setJobName] = useState<string>(`curriculum-run-${Date.now().toString().slice(-4)}`);
-  const [appId, setAppId] = useState<string>('smart-curriculum-designer');
-  const [appVersion, setAppVersion] = useState<string>('1.0.0');
-  const [jobDescription, setJobDescription] = useState<string>('Run the AI pipeline using a provided YAML configuration.');
+  const [appId, setAppId] = useState<string>(DEFAULT_JOB_FIELDS.appId);
+  const [appVersion, setAppVersion] = useState<string>(DEFAULT_JOB_FIELDS.appVersion);
+  const [jobDescription, setJobDescription] = useState<string>(DEFAULT_JOB_FIELDS.jobDescription);
 
-  // Config file path
   const [configFilePath, setConfigFilePath] = useState<string>('');
 
-  // Slurm Scheduler & System Defaults from app.json
-  const [execSystemId, setExecSystemId] = useState<string>('expanse-tapis-static');
-  const [logicalQueue, setLogicalQueue] = useState<string>('tapisGPUshared');
-  const [resourceAllocation, setResourceAllocation] = useState<string>('-A uot260');
-  const [gpuCount, setGpuCount] = useState<number>(1);
+  const [execSystemId, setExecSystemId] = useState<string>(DEFAULT_JOB_FIELDS.execSystemId);
+  const [runMode, setRunMode] = useState<'full' | 'cpu_phase2'>(DEFAULT_JOB_FIELDS.runMode);
+  const [logicalQueue, setLogicalQueue] = useState<string>(DEFAULT_JOB_FIELDS.logicalQueue);
+  const [resourceAllocation, setResourceAllocation] = useState<string>(DEFAULT_JOB_FIELDS.resourceAllocation);
+  const [gpuCount, setGpuCount] = useState<number>(DEFAULT_JOB_FIELDS.gpuCount);
 
-  // Compute Hardware Specs
-  const [nodeCount, setNodeCount] = useState<number>(1);
-  const [coresPerNode, setCoresPerNode] = useState<number>(12);
-  const [memoryMB, setMemoryMB] = useState<number>(64000);
-  const [maxMinutes, setMaxMinutes] = useState<number>(480);
+  const [nodeCount, setNodeCount] = useState<number>(DEFAULT_JOB_FIELDS.nodeCount);
+  const [coresPerNode, setCoresPerNode] = useState<number>(DEFAULT_JOB_FIELDS.coresPerNode);
+  const [memoryMB, setMemoryMB] = useState<number>(DEFAULT_JOB_FIELDS.memoryMB);
+  const [maxMinutes, setMaxMinutes] = useState<number>(DEFAULT_JOB_FIELDS.maxMinutes);
 
-  // Container Bind Options
-  const [bindGpu, setBindGpu] = useState<string>('--nv');
-  const [bindExpanse, setBindExpanse] = useState<string>('--bind /expanse:/expanse');
+  const [bindGpu, setBindGpu] = useState<string>(DEFAULT_JOB_FIELDS.bindGpu);
+  const [bindExpanse, setBindExpanse] = useState<string>(DEFAULT_JOB_FIELDS.bindExpanse);
 
-  // Directory Specs
-  const [execDir, setExecDir] = useState<string>('/jobs/${JobUUID}');
-  const [inputDir, setInputDir] = useState<string>('/jobs/${JobUUID}');
-  const [outputDir, setOutputDir] = useState<string>('/jobs/${JobUUID}');
+  const [execDir, setExecDir] = useState<string>(DEFAULT_JOB_FIELDS.execDir);
+  const [inputDir, setInputDir] = useState<string>(DEFAULT_JOB_FIELDS.inputDir);
+  const [outputDir, setOutputDir] = useState<string>(DEFAULT_JOB_FIELDS.outputDir);
 
-  // Scratch Cache Directory for Slurm export & Container Env (Quota Shield)
-  const [scratchCacheDir, setScratchCacheDir] = useState<string>(
-    '/expanse/lustre/scratch/harvest/temp_project/.cache'
-  );
+  const [scratchCacheDir, setScratchCacheDir] = useState<string>(DEFAULT_JOB_FIELDS.scratchCacheDir);
 
-  // UI States
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [submissionResult, setSubmissionResult] = useState<TapisJobSubmitResponse | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // Dynamically query system root directory & auto-fetch user's YAML config files
   useEffect(() => {
     let active = true;
     if (token && cleanUsername && cleanUsername !== 'Authorized User') {
       setIsLoadingConfigs(true);
+      setIsLoadingArchives(true);
       fetchSystemRootDir(token, execSystemId)
         .then((root) => {
           if (active) setSystemRootDir(root);
@@ -93,13 +93,23 @@ export const SubmitJobPage: React.FC<SubmitJobPageProps> = ({ onJobSubmitted }) 
         .finally(() => {
           if (active) setIsLoadingConfigs(false);
         });
+
+      fetchUserPhase1Archives(token, cleanUsername, execSystemId)
+        .then((archives) => {
+          if (active) {
+            setUserArchives(archives);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (active) setIsLoadingArchives(false);
+        });
     }
     return () => {
       active = false;
     };
   }, [token, cleanUsername, execSystemId]);
 
-  // Auto-sync version with App ID selection
   const handleAppIdChange = (newAppId: string) => {
     setAppId(newAppId);
     if (newAppId === 'digital-age-edu-test') {
@@ -111,82 +121,39 @@ export const SubmitJobPage: React.FC<SubmitJobPageProps> = ({ onJobSubmitted }) 
     }
   };
 
-  // Generate payload for submission and live preview
-  // The live preview uses placeholders so secrets are never rendered on screen
-  const generatePayload = (resolvedToken = 'AUTOMATED_REFRESH_TOKEN'): TapisJobSubmitPayload => {
-    const appArgs = [];
-    if (configFilePath.trim()) {
-      appArgs.push({ name: 'config_file', arg: configFilePath.trim() });
+  const handleRunModeChange = (mode: 'full' | 'cpu_phase2') => {
+    setRunMode(mode);
+    if (mode === 'full') {
+      setLogicalQueue('tapisGPUshared');
+      setGpuCount(1);
+      setMaxMinutes(480);
+      setBindGpu('--nv');
+    } else {
+      setLogicalQueue('tapisShared');
+      setGpuCount(0);
+      setMaxMinutes(800);
+      setBindGpu('');
     }
-
-    const schedulerOptions = [];
-    if (resourceAllocation.trim()) {
-      schedulerOptions.push({ name: 'resource-allocation', arg: resourceAllocation.trim() });
-    }
-    if (gpuCount > 0) {
-      schedulerOptions.push({ name: 'gpu-request', arg: `--gpus=${gpuCount}` });
-    }
-
-    const cleanCache = scratchCacheDir.trim().replace(/\/+$/, '');
-    if (cleanCache) {
-      schedulerOptions.push({
-        name: 'singularity-cache-export',
-        arg: `--export=ALL,SINGULARITY_CACHEDIR=${cleanCache}/singularity/cache,APPTAINER_CACHEDIR=${cleanCache}/singularity/cache`,
-      });
-    }
-
-    const containerArgs = [];
-    if (bindGpu.trim()) {
-      containerArgs.push({ name: 'bind-gpu', arg: bindGpu.trim() });
-    }
-    if (bindExpanse.trim()) {
-      containerArgs.push({ name: 'bind-expanse', arg: bindExpanse.trim() });
-    }
-
-    // The refresh token also authenticates the job with the project's LLM proxy, which holds the NRP key
-    const envVariables = [
-      { key: 'TAPIS_REFRESH_TOKEN', value: resolvedToken },
-    ];
-
-    if (cleanCache) {
-      envVariables.push(
-        { key: 'TRITON_CACHE_DIR', value: `${cleanCache}/triton` },
-        { key: 'TORCH_EXTENSIONS_DIR', value: `${cleanCache}/torch_extensions` },
-        { key: 'HF_HOME', value: `${cleanCache}/huggingface` },
-        { key: 'XDG_CACHE_HOME', value: cleanCache },
-        { key: 'MPLCONFIGDIR', value: `${cleanCache}/matplotlib` },
-        { key: 'WANDB_DIR', value: `${cleanCache}/wandb` },
-        { key: 'WANDB_CACHE_DIR', value: `${cleanCache}/wandb` }
-      );
-    }
-
-    return {
-      name: jobName.trim() || `curriculum-run-${Date.now().toString().slice(-4)}`,
-      appId: appId.trim(),
-      appVersion: appVersion.trim(),
-      description: jobDescription.trim(),
-      execSystemId: execSystemId.trim(),
-      execSystemLogicalQueue: logicalQueue.trim(),
-      nodeCount,
-      coresPerNode,
-      memoryMB,
-      maxMinutes,
-      execSystemExecDir: execDir.trim(),
-      execSystemInputDir: inputDir.trim(),
-      execSystemOutputDir: outputDir.trim(),
-      parameterSet: {
-        appArgs,
-        schedulerOptions,
-        containerArgs,
-        envVariables,
-      },
-    };
   };
+
+  const generatePayload = (resolvedToken = 'AUTOMATED_REFRESH_TOKEN'): TapisJobSubmitPayload =>
+    buildJobPayload(
+      {
+        jobName, appId, appVersion, jobDescription, configFilePath, execSystemId, runMode, logicalQueue,
+        resourceAllocation, gpuCount, nodeCount, coresPerNode, memoryMB, maxMinutes, bindGpu, bindExpanse,
+        execDir, inputDir, outputDir, scratchCacheDir, selectedArchivePath, cleanUsername,
+      },
+      resolvedToken
+    );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token) {
       setErrorMessage('You must be logged in to submit an HPC job.');
+      return;
+    }
+    if (runMode === 'cpu_phase2' && !selectedArchivePath.trim()) {
+      setErrorMessage('Please select a Phase 1 archive to run Phase 2 on.');
       return;
     }
 
@@ -206,155 +173,202 @@ export const SubmitJobPage: React.FC<SubmitJobPageProps> = ({ onJobSubmitted }) 
     }
   };
 
+  // The page helper may adjust these settings; only the educator's Submit button launches the run
+  const jobFields = fieldsTool('set_job_settings', 'Change job settings on this page. It does not submit anything.', {
+    jobName: { type: 'string', maxLength: 100, set: setJobName },
+    configFilePath: { type: 'string', maxLength: 500, description: 'Absolute path of the YAML config on the cluster', set: setConfigFilePath },
+    runMode: { type: 'string', enum: ['full', 'cpu_phase2'], description: 'full = Phase 1 on a GPU then Phase 2; cpu_phase2 = Phase 2 only from an archive', set: (v) => handleRunModeChange(v as 'full' | 'cpu_phase2') },
+    logicalQueue: { type: 'string', enum: ['tapisGPUshared', 'tapisShared'], set: setLogicalQueue },
+    gpuCount: { type: 'integer', minimum: 0, maximum: 4, set: setGpuCount },
+    nodeCount: { type: 'integer', minimum: 1, maximum: 4, set: setNodeCount },
+    coresPerNode: { type: 'integer', minimum: 1, maximum: 128, set: setCoresPerNode },
+    memoryMB: { type: 'integer', minimum: 1000, maximum: 256000, set: setMemoryMB },
+    maxMinutes: { type: 'integer', minimum: 10, maximum: 2880, set: setMaxMinutes },
+  });
+  useScreenReport(
+    'Submit Job',
+    { jobName, appId, appVersion, runMode, queue: logicalQueue, configFilePath, gpuCount, nodeCount, coresPerNode, memoryMB, maxMinutes },
+    { definitions: [jobFields.definition], run: (_name, args) => jobFields.run(args) }
+  );
+
   return (
     <div className="page-container">
-      {/* Header */}
-      <div className="page-header">
-        <h1 className="page-title">Submit HPC Cluster Job</h1>
-        <p className="page-description">
-          Launch automated model training and curriculum synthesis on the cluster via the Tapis v3 Jobs API.
-        </p>
-      </div>
+      <PageHeader
+        title="Submit HPC Run"
+        description="Run a saved config on Expanse."
+      />
 
-      <div className="builder-grid-layout">
-        {/* Left Column: Job Submission Form */}
-        <div className="card" style={{ display: 'flex', flexDirection: 'column' }}>
-          <form onSubmit={handleSubmit}>
-            {/* Automated Security & Token Shield */}
-            
-             
-              
-
-            {/* Section 1: Job Identity & Target App */}
-            <JobIdentitySection
-              jobName={jobName}
-              onChangeJobName={setJobName}
-              appId={appId}
-              onChangeAppId={handleAppIdChange}
-              appVersion={appVersion}
-              jobDescription={jobDescription}
-              onChangeJobDescription={setJobDescription}
-            />
-
-            {/* Section 2: Configuration File Path */}
+      <div className="submit-shell">
+        <div className="card">
+          <form onSubmit={handleSubmit} className="stack-lg">
             <JobClusterConfigSection
               configFilePath={configFilePath}
               onChangeConfigFilePath={setConfigFilePath}
               systemRootDir={systemRootDir}
               cleanUsername={cleanUsername}
-              execSystemId={execSystemId}
               userConfigFiles={userConfigFiles}
               isLoadingConfigs={isLoadingConfigs}
             />
 
-            {/* Section 3: Compute Resources & Advanced Settings */}
-            <JobResourcesSection
-              gpuCount={gpuCount}
-              onChangeGpuCount={setGpuCount}
-              nodeCount={nodeCount}
-              onChangeNodeCount={setNodeCount}
-              coresPerNode={coresPerNode}
-              onChangeCoresPerNode={setCoresPerNode}
-              memoryMB={memoryMB}
-              onChangeMemoryMB={setMemoryMB}
-              maxMinutes={maxMinutes}
-              onChangeMaxMinutes={setMaxMinutes}
-              resourceAllocation={resourceAllocation}
-              onChangeResourceAllocation={setResourceAllocation}
-              execSystemId={execSystemId}
-              onChangeExecSystemId={setExecSystemId}
-              logicalQueue={logicalQueue}
-              onChangeLogicalQueue={setLogicalQueue}
-              bindGpu={bindGpu}
-              onChangeBindGpu={setBindGpu}
-              bindExpanse={bindExpanse}
-              onChangeBindExpanse={setBindExpanse}
-              scratchCacheDir={scratchCacheDir}
-              onChangeScratchCacheDir={setScratchCacheDir}
-              execDir={execDir}
-              onChangeExecDir={setExecDir}
-              inputDir={inputDir}
-              onChangeInputDir={setInputDir}
-              outputDir={outputDir}
-              onChangeOutputDir={setOutputDir}
-            />
+            <div className="divider-top">
+              <JobIdentitySection
+                jobName={jobName}
+                onChangeJobName={setJobName}
+                appId={appId}
+                onChangeAppId={handleAppIdChange}
+                appVersion={appVersion}
+                jobDescription={jobDescription}
+                onChangeJobDescription={setJobDescription}
+              />
+            </div>
 
-            {/* Error Banner */}
+            <div className="divider-top">
+              <div className="form-group" style={{ marginBottom: 'var(--space-4)' }}>
+                <span className="form-label">Run Mode</span>
+                <div className="row">
+                  <button
+                    type="button"
+                    onClick={() => handleRunModeChange('full')}
+                    className={`pill ${runMode === 'full' ? 'is-selected' : ''}`}
+                  >
+                    Full run
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRunModeChange('cpu_phase2')}
+                    className={`pill ${runMode === 'cpu_phase2' ? 'is-selected' : ''}`}
+                  >
+                    Phase 2 only
+                  </button>
+                </div>
+              </div>
+
+              {runMode === 'cpu_phase2' && (
+                <div className="inset-panel stack" style={{ marginBottom: 'var(--space-4)' }}>
+                  <div className="row-between">
+                    <label htmlFor="archive-select" className="form-label mb-0">
+                      Phase 1 archive
+                    </label>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      disabled={isLoadingArchives || !token || !cleanUsername || cleanUsername === 'Authorized User'}
+                      onClick={() => {
+                        if (!token || !cleanUsername || cleanUsername === 'Authorized User') return;
+                        setIsLoadingArchives(true);
+                        fetchUserPhase1Archives(token, cleanUsername, execSystemId)
+                          .then((archives) => setUserArchives(archives))
+                          .catch(() => {})
+                          .finally(() => setIsLoadingArchives(false));
+                      }}
+                    >
+                      {isLoadingArchives ? 'Refreshing...' : 'Refresh'}
+                    </button>
+                  </div>
+                  <select
+                    id="archive-select"
+                    value={userArchives.some((a) => a.clusterPath === selectedArchivePath) ? selectedArchivePath : ''}
+                    onChange={(e) => setSelectedArchivePath(e.target.value)}
+                  >
+                    <option value="">
+                      {isLoadingArchives
+                        ? 'Loading archives...'
+                        : userArchives.length > 0
+                        ? 'Select an archive...'
+                        : 'No archives yet'}
+                    </option>
+                    {userArchives.map((arch) => (
+                      <option key={arch.path} value={arch.clusterPath || arch.path}>
+                        {arch.name}
+                        {arch.lastModified ? ` (${new Date(arch.lastModified).toLocaleDateString()})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    id="archive-path-input"
+                    type="text"
+                    className="mono"
+                    value={selectedArchivePath}
+                    onChange={(e) => setSelectedArchivePath(e.target.value)}
+                    placeholder={`${systemRootDir || '/expanse/lustre/scratch/.../'}users/${cleanUsername}/${TAPIS_ARCHIVES_DIR}/<job-name>`}
+                  />
+                </div>
+              )}
+
+              <JobResourcesSection
+                gpuCount={gpuCount}
+                onChangeGpuCount={setGpuCount}
+                nodeCount={nodeCount}
+                onChangeNodeCount={setNodeCount}
+                coresPerNode={coresPerNode}
+                onChangeCoresPerNode={setCoresPerNode}
+                memoryMB={memoryMB}
+                onChangeMemoryMB={setMemoryMB}
+                maxMinutes={maxMinutes}
+                onChangeMaxMinutes={setMaxMinutes}
+                resourceAllocation={resourceAllocation}
+                onChangeResourceAllocation={setResourceAllocation}
+                execSystemId={execSystemId}
+                onChangeExecSystemId={setExecSystemId}
+                logicalQueue={logicalQueue}
+                onChangeLogicalQueue={setLogicalQueue}
+                bindGpu={bindGpu}
+                onChangeBindGpu={setBindGpu}
+                bindExpanse={bindExpanse}
+                onChangeBindExpanse={setBindExpanse}
+                scratchCacheDir={scratchCacheDir}
+                onChangeScratchCacheDir={setScratchCacheDir}
+                execDir={execDir}
+                onChangeExecDir={setExecDir}
+                inputDir={inputDir}
+                onChangeInputDir={setInputDir}
+                outputDir={outputDir}
+                onChangeOutputDir={setOutputDir}
+              />
+            </div>
+
             {errorMessage && (
-              <div className="alert alert-error" style={{ marginBottom: '1.25rem' }}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <circle cx="12" cy="12" r="10" />
-                  <line x1="12" y1="8" x2="12" y2="12" />
-                  <line x1="12" y1="16" x2="12.01" y2="16" />
-                </svg>
-                <div style={{ flex: 1 }}>{errorMessage}</div>
+              <div role="alert" className="alert alert-error">
+                {errorMessage}
               </div>
             )}
 
-            {/* Success Banner */}
             {submissionResult && (
-              <div className="alert alert-success" style={{ marginBottom: '1.25rem', flexDirection: 'column', alignItems: 'stretch' }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.45rem' }}>
-                  <div style={{ fontWeight: 600 }}>Job Submitted Successfully!</div>
-                  <span
-                    style={{
-                      fontSize: '0.72rem',
-                      padding: '0.15rem 0.45rem',
-                      borderRadius: 'var(--radius-sm)',
-                      background: 'rgba(52, 211, 153, 0.2)',
-                    }}
-                  >
-                    Status: {submissionResult.status}
-                  </span>
+              <div className="alert alert-success alert-col">
+                <div className="row-between">
+                  <strong>Run submitted</strong>
+                  <span className="badge badge-success">{submissionResult.status}</span>
                 </div>
-                <div style={{ fontSize: '0.8rem', fontFamily: 'var(--font-mono)', wordBreak: 'break-all', marginBottom: '0.75rem' }}>
-                  UUID: {submissionResult.uuid}
-                </div>
+                <span className="mono">UUID: {submissionResult.uuid}</span>
                 {onJobSubmitted && (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={() => onJobSubmitted(submissionResult.uuid)}
-                    style={{ alignSelf: 'flex-start', padding: '0.45rem 0.95rem', fontSize: '0.8rem' }}
-                  >
-                    Track in Live Monitor →
-                  </button>
+                  <div>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => onJobSubmitted(submissionResult.uuid)}
+                    >
+                      <span>Track in Live Monitor</span>
+                      <ArrowRight size={14} aria-hidden="true" />
+                    </button>
+                  </div>
                 )}
               </div>
             )}
 
-            {/* Action Bar */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', marginTop: '1rem' }}>
+            <div className="row">
               <button
                 type="submit"
                 className="btn btn-primary"
+                data-tour="submit-run"
                 disabled={isSubmitting}
-                style={{ padding: '0.75rem 1.75rem', fontSize: '0.9rem' }}
               >
-                {isSubmitting ? (
-                  <>
-                    <svg
-                      width="16"
-                      height="16"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2.5"
-                      style={{ animation: 'spin 1s linear infinite' }}
-                    >
-                      <path d="M21 12a9 9 0 1 1-6.219-8.56" />
-                    </svg>
-                    Submitting Job...
-                  </>
-                ) : (
-                  'Submit Batch Job 🚀'
-                )}
+                {isSubmitting && <Loader2 size={16} className="spin" aria-hidden="true" />}
+                <span>{isSubmitting ? 'Submitting Run...' : 'Submit Run'}</span>
               </button>
             </div>
           </form>
         </div>
 
-        {/* Right Column: Live Tapis JSON Preview */}
         <JobPayloadPreview payload={generatePayload()} />
       </div>
     </div>

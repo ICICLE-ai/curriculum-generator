@@ -411,8 +411,16 @@ def test_lesson_plan_deck_follows_the_plan_with_reviews_and_code_only_in_applica
     fabricated = fenced("y = np.random.choice(['Healthy', 'Blight'], size=100)\n" + _SLIDE_CODE)
     accept = SlideReview(acceptable=True)
     mock_client = MagicMock()
-    mock_client.chat.completions.create.side_effect = (
-        [plan, accept, SlideReview(acceptable=False, issues=["Use a larger font for the key idea"])] + [accept] * 9)
+    reviewed = []  # slides are built on parallel threads: slide 2's first review is the one that asks for a fix
+
+    def llm(**kwargs):
+        if kwargs["response_model"] is not SlideReview:
+            return plan
+        label = kwargs["messages"][1]["content"][0]["text"]
+        first_of_two = label.startswith("Slide: 'Slide 2 ") and label not in reviewed
+        reviewed.append(label)
+        return SlideReview(acceptable=False, issues=["Use a larger font for the key idea"]) if first_of_two else accept
+    mock_client.chat.completions.create.side_effect = llm
     code_client = MagicMock()
     # slide 1 fakes data once; slide 2's review fix comes back as an edit to the live slide, not a rebuilt slide
     edit = fenced("slide = prs.slides[-1]\nslide.shapes[1].left = Inches(0.7)")
@@ -431,14 +439,14 @@ def test_lesson_plan_deck_follows_the_plan_with_reviews_and_code_only_in_applica
 
         assert mock_client.chat.completions.create.call_args_list[0].kwargs["model"] == "deepseek-v4-flash"  # the planner model
         execs = [a for a in trace.doc["activity"].values() if a["prov:type"] == "dage:slide_exec"]
-        assert [a["dage:success"] for a in execs] == [False] + [True] * 11
-        assert "fabricates data" in execs[0]["dage:error"]
+        assert sorted(a["dage:success"] for a in execs) == [False] + [True] * 11
+        assert "fabricates data" in next(a for a in execs if not a["dage:success"])["dage:error"]
         reviews = [a for a in trace.doc["activity"].values() if a["prov:type"] == "dage:slide_review"]
-        assert [a["dage:acceptable"] for a in reviews] == [True, False] + [True] * 9
+        assert sorted(a["dage:acceptable"] for a in reviews) == [False] + [True] * 10
         calls = [c.kwargs["messages"] for c in code_client.chat.completions.create.call_args_list]
         slide2 = [m for m in calls if _slide_of(m) == 2]
         assert len(slide2) == 2 and any("Use a larger font for the key idea" in m["content"] for m in slide2[1] if m["role"] == "user")
-        edit_request = slide2[1][-1]["content"]
+        edit_request = [m for m in slide2[1] if m["role"] == "user"][-1]["content"]
         assert "still in the deck" in edit_request and "[1] " in edit_request  # the live slide's shapes, by index
         prompt = lambda n: next(m for m in calls if _slide_of(m) == n)[1]["content"]
         assert "VERIFIED CODE" not in prompt(3) and "REAL RUN DATA" not in prompt(3)  # slide 3: a method slide
@@ -492,8 +500,18 @@ def test_lesson_plan_enforces_the_teaching_flow():
     loose = _lesson_plan(methods=["Channel normalization (per-channel z-score)", "IoU scoring"], slides=reworded)
     assert [s.method for s in loose.slides if s.section == "method"] == [
         "Channel normalization (per-channel z-score)"] * 2 + ["IoU scoring"] * 2  # mapped to the listed names
-    with pytest.raises(ValidationError, match=r"match nothing in `methods`"):
+    with pytest.raises(ValidationError, match=r"match nothing in `methods`.*Either add each to `methods` \(at most 5"):
         _lesson_plan(slides=slides[:2] + [slides[2].model_copy(update={"method": "Random forests"})] + slides[3:])
+
+    # Every logged unknown-method rejection had a full list of 4 and a 5th method to teach (e.g. a baseline)
+    extra = [slides[0].model_copy(update={"section": "method", "method": m, "title": t, "evidence": []})
+             for m, t in [("Random forest baseline", "What a random forest is"), ("Random forest baseline", "How the forest votes")]]
+    five = _lesson_plan(methods=["Channel normalization", "IoU scoring", "Edge maps", "Colour moments", "Random forest baseline"],
+                        slides=slides[:6] + [s.model_copy(update={"method": m}) for s, m in
+                                             [(slides[2], "Edge maps"), (slides[3], "Edge maps"),
+                                              (slides[4], "Colour moments"), (slides[5], "Colour moments")]]
+                        + extra + slides[6:])
+    assert len(five.methods) == 5 and len(five.slides) == 16
 
     # Run f73310e1: rewritten plans dropped `method` or sent "None"; unnamed slides fill the methods short of slides
     unnamed = [s.model_copy(update={"method": "None" if i % 2 else None}) if s.section == "method" else s
@@ -868,8 +886,7 @@ def test_the_best_reviewed_version_is_kept_and_polish_alone_passes(tmp_path, mon
     counts = iter([3, 1, 4, 4])  # blocking issues for the build and each edit
 
     def review(repl, label, focus, trace=None):
-        designer._last_shot = None
-        return ["fix"] * next(counts)
+        return ["fix"] * next(counts), None
 
     monkeypatch.setattr(designer, "_review_slide", review)
     repl = SlideDeckRepl(str(tmp_path / "deck.pptx"), {}, "", str(tmp_path))
@@ -884,7 +901,7 @@ def test_the_best_reviewed_version_is_kept_and_polish_alone_passes(tmp_path, mon
     designer.client.chat.completions.create.return_value = pd.SlideReview(acceptable=False, issues=[], polish=["nicer colours"])
     monkeypatch.setattr(designer, "_screenshot_last_slide", lambda repl, label: str(tmp_path / "shot.png"))
     monkeypatch.setattr(pd, "image_url", lambda path: "data:image/png;base64,")
-    assert designer._review_slide(repl, "Slide 1 ('Test')", "focus") == []
+    assert designer._review_slide(repl, "Slide 1 ('Test')", "focus")[0] == []
 
 
 def test_layout_issues_flags_shapes_stacked_on_a_text_box_text(tmp_path):
@@ -1009,3 +1026,23 @@ def test_slides_added_after_a_drop_get_unique_part_names(tmp_path):
     saved = Presentation(str(tmp_path / "deck.pptx"))
     assert [" ".join(sh.text_frame.text for sh in s.shapes if sh.has_text_frame).strip() for s in saved.slides] == [
         "one", "half a", "half b", "next", "takeaways"]
+
+
+def test_lesson_plan_retries_once_at_high_effort_before_giving_up():
+    from unittest.mock import MagicMock
+    from digitalagedu.core.llm import presentation_designer as pd
+    from digitalagedu.core.llm.schemas import Module, ProblemStatementSchema
+    module = Module(id="m", title="M", week=1, context="c", difficulty="Intermediate")
+    problem = ProblemStatementSchema(title="M", domain_context="d", problem_statement="p", learning_objectives=["o"],
+                                     suggested_focus="f", markdown_overview="# M")
+    effort = lambda call: call.kwargs["extra_body"]["chat_template_kwargs"]["reasoning_effort"]
+
+    client = MagicMock()
+    client.chat.completions.create.side_effect = [ValueError("stuck on the same rule"), _lesson_plan()]
+    designer = pd.PresentationDesigner(client=client, plan_model="deepseek-v4-flash")
+    assert designer._plan_lesson(module, problem, "", {}) is not None
+    calls = client.chat.completions.create.call_args_list
+    assert [effort(c) for c in calls] == ["low", "high"] and calls[1].kwargs["max_retries"] == 1
+
+    client.chat.completions.create.side_effect = [ValueError("a"), ValueError("b")]
+    assert pd.PresentationDesigner(client=client, plan_model="deepseek-v4-flash")._plan_lesson(module, problem, "", {}) is None

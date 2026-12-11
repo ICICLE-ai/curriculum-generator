@@ -4,7 +4,7 @@ An AI-driven educational framework that integrates automated curriculum generati
 
 ### License
 
-[![License](https://img.shields.io/badge/License-BSD_3--Clause-blue.svg)](./LICENSE) 
+[![License](https://img.shields.io/badge/License-BSD_3--Clause-blue.svg)](../LICENSE) 
 
 **Tags:** `AI4CI`, `CI4AI`, `Foundation-AI`, `Visual-Analytics`
 
@@ -96,19 +96,22 @@ The generation engine in `digitalagedu/core/llm/` operates via a multi-agent, Te
 8. **Automated 16:9 Presentation Synthesis:** The Presentation Designer synthesizes structured presentation schemas incorporating pipeline diagrams, evaluation metrics, and theoretical concepts into formatted widescreen PowerPoint slide decks (`[topic]_presentation.pptx`). Each slide plots only this run's real data, and a vision-capable AI reviewer checks a screenshot of every slide for readability before it is kept.
 9. **Cumulative Memory Ledger:** Updates a state ledger across academic weeks, ensuring subsequent modules build upon concepts introduced in earlier weeks without redundant backtracking.
 10. **Packaging & Lineage Reconciliation:** Packages student dependencies (`requirements.txt`), master curriculum syllabi (`curriculum.json`, `curriculum_[level].md`), and reconciles bidirectional artifact lineage into `provenance.json`. Every week also gets a W3C PROV generation trace (`[topic]_generation_trace.json`) recording each AI request, code version, test run and repair, so instructors can see exactly how its materials were produced.
+11. **Lesson Review:** After the run, a separate job scores every finished week against a teaching rubric with an AI judge from a third model family, checks objective coverage and step-by-step scaffolding, and turns the results into plain-English findings (`exercises/evaluation/`). It only reports, and never changes the materials.
 
 ### Smart Curriculum Designer Web Portal
 
 The framework includes a modern web portal providing visual workflows for educators and students:
 
-- **Config Studio:** Visual curriculum designer with 5-step segmented navigation (`Course & Data`, `Vision Tools`, `Syllabus`, `Weekly Labs`, `Lab Settings`), pre-configured domain presets (Skin Cancer, Plant Diseases, Food-10k), dynamic cluster dataset scanning via Tapis Files API, and a live YAML preview with export capabilities.
+- **Assistant:** A chat assistant that plans a course with you in plain language, finds or downloads a dataset, submits the run, re-runs the lesson-building phase, and walks you through the Lesson Review's findings.
+- **Config Studio:** Visual curriculum designer with 4-step segmented navigation (`Course & Data`, `Syllabus`, `Weekly Labs`, `Lab Settings`), pre-configured domain presets (Crop Leaf Disease Detection, Skin Lesion Diagnostics, Food & Nutrition Image AI), dynamic cluster dataset scanning via Tapis Files API, and a live YAML preview with export capabilities.
 - **HPC Job Submission:** 1-click job submission to SDSC Expanse using the Tapis v3 Jobs API. Automatically synchronizes cluster scratch roots, config file locations, Slurm GPU allocation (`--gpus=1`), and Slurm project accounts (`-A uot260`).
-- **Live Pipeline Monitor:** Real-time stage stepper telemetry tracking active pipeline progression (`dataset_ingestion` → `classification` → `segmentation` → `curriculum_synthesis` → `exercise_generation` → `packaging`), cluster heartbeat monitoring, stdout log inspection, and 1-click artifact downloaders.
+- **Live Pipeline Monitor:** Real-time stage stepper telemetry tracking active pipeline progression (`dataset_ingestion` → `classification` → `segmentation` → `curriculum_synthesis` → `exercise_generation` → `packaging`), cluster heartbeat monitoring and stdout log inspection.
+- **Courses:** Every finished run with its files, plus ready-to-run **student packs** for each module (starter code, tests, slides, and the run data the exercise reads) and **teacher packs** that add the solution.
 - **Token & Identity Management (navbar token menu):** Inspects CILogon / ICICLE Tapis JWTs, provides 1-click 30-day refresh token generation, and handles +4-hour access token renewals.
 
 ### Supercomputing Infrastructure (SDSC Expanse & Tapis v3)
 
-- **Cluster Computing:** Scalable compute executed on San Diego Supercomputer Center's (SDSC) Expanse supercomputer utilizing NVIDIA V100/A100 GPU nodes.
+- **Cluster Computing:** Scalable compute executed on San Diego Supercomputer Center's (SDSC) Expanse supercomputer utilizing NVIDIA V100 GPU nodes.
 - **Fast I/O Scratch Storage:** Jobs execute within dedicated Lustre scratch storage (`/expanse/lustre/scratch/harvest/temp_project/`) for rapid dataset throughput.
 - **Tapis v3 Distributed Framework:** Secure job submission, file transfers, and system management using standard Tapis v3 APIs (`/v3/jobs`, `/v3/files`, `/v3/systems`, `/v3/tokens`).
 
@@ -116,7 +119,7 @@ The framework includes a modern web portal providing visual workflows for educat
 
 # Step-by-Step User Guide & Portal Walkthrough
 
-This documentation goes over how to use the **Smart Curriculum Designer**, the machine learning and AI curriculum generator. The application enables educators to generate models, content, exercises, and solutions, weaving the domain/dataset specified by the educator.
+This guide shows how to use the **Smart Curriculum Designer**, the machine learning and AI curriculum generator. Educators use it to generate models, lessons, exercises and solutions built around the domain and dataset they choose.
 
 ---
 
@@ -124,184 +127,189 @@ This documentation goes over how to use the **Smart Curriculum Designer**, the m
 
 - **An ACCESS / CILogon account** to log in to ICICLE's Tapis platform (steps below).
 - **Nothing else for the AI.** The lessons, code and slides are written by AI models on the National Research Platform's managed LLM service. The project provides access: you do not need your own key.
-- **A labeled image dataset**: one folder per category (for example `pizza/`, `pasta/`), or one of the built-in presets.
+- **A labeled image dataset**: one folder per category (for example `pizza/`, `pasta/`), or one of the built-in presets. The Assistant can also find one for you.
 - **Time**: a 4-week course takes about 3.5–4.5 hours to run once it starts, and the cluster queue can add anywhere from a few minutes to a few hours before it starts.
 
 ## Getting Started
 
-This application uses Tapis. If you already have an account and a system authenticated, you may skip this section.
+This application uses Tapis. If you already have a Tapis account and an authenticated system, you can skip to the [End-to-End Example](#end-to-end-example).
 
-### 1. Log in to Tapis
-Navigate to [https://icicleai.tapis.io/#/login](https://icicleai.tapis.io/#/login). You will be prompted to log in. Select **University Accounts (CILogon)**. 
+1. Go to [https://icicleai.tapis.io/#/login](https://icicleai.tapis.io/#/login) and select **University Accounts (CILogon)**. If you do not have an ACCESS account, create one at [https://account.access-ci.org/register](https://account.access-ci.org/register).
 
-*(If you do not have an ACCESS account, you can create one at [https://account.access-ci.org/register](https://account.access-ci.org/register)).*
+   ![Tapis login page](./images/guide_1.png)
 
-![Tapis Login](./images/guide_1.png)
+2. Select the university you are affiliated with and log in.
 
-### 2. Select Your Institution
-Select the university or institution that you are affiliated with to log in through your standard single sign-on (SSO).
+   ![Select your institution](./images/guide_2.png)
 
-![Select University Identity Provider](./images/guide_2.png)
+3. After logging in, you will see the main page of ICICLE's Tapis.
 
-### 3. Tapis Main Dashboard
-After logging in, you will be shown the main page for ICICLE's Tapis platform.
-
-![Tapis Main Dashboard](./images/guide_3.png)
+   ![Tapis main page](./images/guide_3.png)
 
 ---
 
 ## End-to-End Example
 
-### 1. Retrieve Your Tapis JWT Token
-Navigate to [https://smartcurriculumdesigner.pods.icicleai.tapis.io/](https://smartcurriculumdesigner.pods.icicleai.tapis.io/) and [https://icicleai.tapis.io/#/home](https://icicleai.tapis.io/#/home). 
+Open [https://smartcurriculumdesigner.pods.icicleai.tapis.io/](https://smartcurriculumdesigner.pods.icicleai.tapis.io/) and [https://icicleai.tapis.io/#/home](https://icicleai.tapis.io/#/home). You need your JWT token to log in to the Smart Curriculum Designer portal. To get it, log in to Tapis, click the **Gear icon**, and click **Copy Token**.
 
-You will need your JWT token to log in to the Smart Curriculum Designer portal. To do so, in the Tapis Portal, click the **Gear Icon** in the top navigation bar, and select **Copy Token**.
+![Tapis gear menu](./images/guide_4.png)
 
-![Tapis Gear Menu](./images/guide_4.png)
+![Copy Token](./images/guide_5.png)
 
-![Copy Token from Tapis](./images/guide_5.png)
+Back on [https://smartcurriculumdesigner.pods.icicleai.tapis.io/](https://smartcurriculumdesigner.pods.icicleai.tapis.io/), you will see a screen asking for your JWT token. Paste it into **Tapis Access Token** and click **Connect to Portal**.
 
-### 2. Authenticate to the Portal
-Navigating back to [https://smartcurriculumdesigner.pods.icicleai.tapis.io/](https://smartcurriculumdesigner.pods.icicleai.tapis.io/), you will be met with a screen requesting your JWT token. Paste it in and click **Authenticate Token** to log in.
+You can also click **Sign in with ICICLE Credentials** and enter your Tapis username and password instead. If the portal finds an active Tapis session in your browser, it signs you in without showing this screen.
 
-![Portal Token Login](./images/guide_6.png)
+![Portal token login](./images/guide_6.png)
 
-![Portal Authenticated](./images/guide_7.png)
+![Token pasted](./images/guide_7.png)
 
-### 3. Curriculum Configuration Studio
-After logging in, you will see the primary interface. Navigate to **Curriculum Config**.
+After logging in, you will see a tutorial screen. Follow along: it walks you through how to use the application. If you ever need more information about a page, click **Tour this page**.
 
-![Portal Navigation](./images/guide_8.png)
+![Tour this page button](./images/guide_8.png)
 
-This page is where you configure your curriculum parameters, divided across 5 guided sections:
-- **Course & Data**
-- **Vision Tools**
-- **Syllabus**
-- **Weekly Labs**
-- **Lab Settings**
+There are two ways to create a curriculum: through the **Assistant** or through **Curriculum Config**. Both are covered below.
 
-![Curriculum Config Page](./images/guide_9.png)
+### Assistant
 
-> [!TIP]
-> If you are ever unsure about what a specific setting does, click on the **(?)** help button next to the field to display its purpose, default value, and HPC context.
+The Assistant lets you create a curriculum by describing it in plain language. The walkthrough below is one example; the exact messages you see will differ. Go to **Assistant**.
 
-![Field Level Documentation Modal](./images/guide_10.png)
+![Assistant navigation](./images/guide_9.png)
 
-For this walkthrough, select the preset **Skin Lesion Diagnostics**. Review your parameters, then click **Export to Tapis**. This will automatically upload your generated YAML configuration into your user folder in cluster storage.
+![Assistant start](./images/guide_10.png)
 
-![Select Preset and Export to Tapis](./images/guide_11.png)
+In this example we are an 8th grade biology teacher. Describe the course you plan to teach.
 
-![Export Configuration Modal](./images/guide_12.png)
+![Describing the course](./images/guide_11.png)
 
-#### Defining your weeks
+![Assistant follow-up questions](./images/guide_12.png)
 
-Each week of the course is one **module**. You can set them up in two ways:
+When the Assistant has enough details, it shows the suggested weekly labs and modules for your curriculum. You can review them, add your own modules, or ask the Assistant for changes.
 
-- **Write your own weeks (recommended)** in the **Weekly Labs** section. For each week, give a title, the week number, a difficulty level, a short description of what the week should teach, and a few learning outcomes. The more specific the description and outcomes, the closer each week's lesson will match what you intend. The presets are good examples to copy from.
-- **Let the AI plan the course.** Leave **Weekly Labs** empty *and* leave the **Core Topic Focus** and **Topic Description** fields blank. A Syllabus Architect then plans a 6-week course from your subject, problem statement and dataset, and saves the plan as `course_syllabus.md`.
+![Suggested weekly plan](./images/guide_13.png)
+
+Once the plan is done, the Assistant asks whether you want it to find a dataset or provide your own. Searching for one can take 15–20+ minutes; you can come back later, and the Assistant tells you when the dataset has finished downloading.
+
+![Dataset choice](./images/guide_14.png)
+
+![Dataset search](./images/guide_15.png)
+
+![Dataset search in progress](./images/guide_16.png)
+
+You can go back or cancel the search at any time. In this example we use a dataset that was already downloaded.
+
+![Choosing a downloaded dataset](./images/guide_17.png)
+
+![Dataset selected](./images/guide_18.png)
+
+When everything is ready, the Assistant opens the job confirmation window. Check that everything is what you want, then click **Submit Run**.
+
+![Job confirmation](./images/guide_19.png)
+
+![Run submitted](./images/guide_20.png)
+
+### Curriculum Config
+
+Go to **Curriculum Config**. The first page, **Course & Data**, covers the subject area, the goals of the curriculum and the dataset the run uses. You can also turn on computer vision tools to add extra artifacts to your curriculum. If you have a question about a field, click the **?** button next to it, or click **Tour this page**.
+
+![Course & Data](./images/guide_21.png)
+
+On the **Syllabus** page you give the course a title and set the grade level you teach. You can also set a core focus for the whole curriculum, describe what the syllabus should look like, and add resource links for students.
+
+![Syllabus](./images/guide_22.png)
+
+On the **Weekly Labs** page you define the modules for each week: a name, a description, how long it should take, and which week it is taught. You can also set learning objectives for each module; if you are unsure what to add, click **Generate Ideas**.
+
+![Weekly Labs](./images/guide_23.png)
 
 > [!NOTE]
-> If you leave **Weekly Labs** empty but fill in **Core Topic Focus**, the course is built as a single week about that topic instead of a planned multi-week course.
+> If you leave **Weekly Labs** empty along with **Core Topic Focus** and **Topic Description**, the AI plans a 6-week course for you from your subject, problem statement and dataset, and saves the plan as `course_syllabus.md`. If you leave **Weekly Labs** empty but fill in **Core Topic Focus**, the course is a single week about that topic. See the [Curriculum Modules Guide](./TEMPLATES_GUIDE.md) for what each week contains.
 
-See the [Curriculum Modules Guide](./TEMPLATES_GUIDE.md) for what each week contains.
+**Lab Settings** holds more technical settings that affect the run itself. For example, you can lower the maximum number of samples to generate artifacts faster.
 
-### 4. Submit Job to HPC Cluster
-Navigate to **Submit Job** in the top navigation.
+![Lab Settings](./images/guide_24.png)
 
-![Submit Job Navigation](./images/guide_13.png)
+When you are done, click **Export To Tapis**, name your YAML configuration, and click **Save To Tapis**.
 
-Here you can customize job options. The primary requirement is the YAML configuration file: since we clicked **Export to Tapis** in the previous step, your exported configuration file will appear in the discovered files list. Click it to populate the path automatically.
+Then go to **Submit Job**, click **Browse** next to the **Path on Cluster** field, and choose the YAML configuration you just saved. Click **Submit Run**.
 
-The job signs in to the AI service with your own Tapis login, so there is no key to enter.
+![Submit Job](./images/guide_25.png)
 
-Specify the number of GPUs you wish to allocate (default is 1 GPU), and review compute settings as needed. **Max Minutes** is how long the job may run before the cluster stops it. The default of 480 minutes (8 hours) is enough for a typical 4-week course. The GPU queue allows at most 800 minutes.
+![Choosing the configuration](./images/guide_26.png)
 
-![Submit Job Configuration](./images/guide_14.png)
-
-Click **Submit Batch Job 🚀**.
-
-![Submit Batch Job Button](./images/guide_15.png)
-
-### 5. Monitor Live Job Execution
-Next, navigate to the **Live Monitor** page (either by clicking **Track in Live Monitor →** on the success banner or using the top navigation bar). 
-
-Here you can monitor the status of your job, track each pipeline stage in real time, inspect live stdout/stderr logs (`tapisjob.out`), and see execution telemetry.
-
-![Live Job Monitor Stepper](./images/guide_16.png)
-
-**What to expect while it runs** (measured on a 4-week plant disease course):
-- **Waiting in the queue:** from minutes to a couple of hours, depending on how busy the cluster is.
-- **Vision pipeline (DINOv2, SAM, Grad-CAM):** about 40 minutes.
-- **Planning each week's lesson:** about 15 minutes.
-- **Building the weeks:** about 2–3.5 hours for a 4-week course. Up to four weeks are built at the same time, so a course of up to four weeks takes about as long as its slowest week, and longer courses take proportionally longer. Speed also depends on how busy the shared AI service is.
-
-If one week fails, the other weeks still finish, and the job reports which week failed at the end of the log.
+![Submit Run](./images/guide_27.png)
 
 ---
 
 ## Understanding the Outputs
 
-Once the job status changes to **FINISHED**, all deliverables are ready for inspection and download.
+### Tracking a run
 
-![Job Completed Status](./images/guide_17.png)
+Check the status of your runs in **Live Monitor**. It shows each stage of the pipeline as it runs, along with the live log.
 
-### Directory Structure & Deliverables
+![Live Monitor](./images/guide_28.png)
 
-#### 1. `models/`
-- `.pth` weights for the trained DINOv2 vision transformer classification model.
-- `sam_vit_b_.pth` weights for the Segment Anything Model (SAM).
+**What to expect while it runs** (measured on a 4-week plant disease course):
+- **Waiting in the queue:** from minutes to a couple of hours, depending on how busy the cluster is.
+- **Vision pipeline (DINOv2, SAM, Grad-CAM):** about 40 minutes.
+- **Planning each week's lesson:** about 15 minutes.
+- **Building the weeks:** about 2–3.5 hours for a 4-week course. Up to four weeks are built at the same time, so the slowest week sets the pace. Speed also depends on how busy the shared AI service is.
 
-#### 2. `{output_directory_name}/`
-- **`run_summary.json`:** Overall accuracy, AUC-ROC, class balance and per-class metrics for the run.
-- **`validation_report.json`:** Checks confirming each pipeline output is complete and well-formed.
-- **`class_mapping.json`:** Index mapping connecting target domain class names to numeric class IDs.
-- **`confusion_matrix.png`:** Cross-validation confusion matrix compiled across training folds.
-- **`eval_confusion_matrix.png`:** Final model evaluation confusion matrix across the full dataset.
-- **`curriculum.json`:** Master machine-readable curriculum structure.
-- **`curriculum_{level}.md`:** Formatted markdown syllabus for your **Student Grade Level** (e.g. `curriculum_Undergraduate.md`).
-- **`cv_report.json`:** Detailed computer vision performance breakdown per fold.
-- **`results.csv`:** Data sheet containing individual image predictions, ground truth, and confidence scores.
-- **`parallel_telemetry.json`:** Execution timing, memory usage, and GPU telemetry across parallel workers.
-- **`provenance.json`:** Artifact-to-module lineage ledger establishing which data fixtures were used to generate each student assignment.
+If one week fails, the other weeks still finish, and the log says which week failed.
 
-#### 3. `{output_directory_name}/exercises/`
-- **`requirements.txt`:** The Python packages students need to run the exercises.
-- **`course_syllabus.md`** and **`syllabus_plan.json`:** The planned course, only when the AI planned the weeks for you.
+### Getting your course
 
-Each week has its own folder, `Week_{xx}/{module}/`. The files you will use most:
-- **`{module}_overview.md`:** The week's student handout: the problem, the concepts behind it, how it connects to your dataset, and what students build in each milestone.
-- **`{module}_exercise.py`:** Student starter code with docstrings, type hints and `# TODO` steps.
-- **`{module}_solution.py`:** The complete reference solution for instructors. It passed every test before anything else was built from it.
-- **`{module}_test.py`:** The unit tests, for students to check their work and for autograding. They import `{module}_exercise`, so they test the student's work; every test passed against the reference solution before it was saved. See [Using a Week in Class](./TEMPLATES_GUIDE.md#using-a-week-in-class).
-- **`{module}_presentation.pptx`:** The week's lecture slides, built from your run's real results and data.
+When a run finishes, open **Courses**. Every run is listed with its status; click **View** to browse and download its files.
 
-Supporting files:
-- **`{module}_verification.json`:** Whether the solution passed its tests, and which repairs were needed to get there.
-- **`{module}_manifest.json`:** Which pipeline outputs (results, confusion matrix, etc.) the week is based on.
-- **`{module}_generation_trace.json`** and **`trace/`:** A complete, verifiable record of how the week's materials were produced: every AI request and reply, code version, test run and repair.
-- **`{module}_phase2.log`:** The week's build log, useful if something went wrong.
-- **`{module}_generated.json`** and **`{module}_slides_payload.json`:** Machine-readable copies of the exercise and of the slide content.
-- **`presentation_assets/`:** Charts and images used in the slides.
+The **Student packs** card at the bottom gives each week as a ready-made zip:
+- **Student pack:** the week's handout, starter code, tests and slides.
+- **Teacher pack:** the same, plus the solution.
 
-#### 4. `{output_directory_name}/images/`
-- **`masks/`:** Ground truth and generated binary masks used for segmentation tasks.
-- **`segmented/`:** Segmented visual crops and masked imagery produced by SAM.
+Use **All student packs** or **All teacher packs** to download every week at once.
 
----
-
-## Accessing and Downloading Outputs
-
-Within the **Live Monitor** page, scroll down to the **Job Output Filesystem** explorer card. 
-
-The embedded file browser allows you to navigate the complete output tree just like the Tapis Portal:
-- Click into any directory to browse nested files and student modules.
-- Click **👁 View** on any script, markdown, JSON, or CSV file to inspect its contents directly in your browser.
-- Click **⬇ Download** to save any file or deliverable directly to your local computer.
-
-![Job Output Filesystem Explorer](./images/guide_18.png)
+![Courses and student packs](./images/guide_29.png)
 
 > [!IMPORTANT]
 > Download your results soon after the job finishes. Jobs run on a shared, community-managed Expanse system whose storage may be cleared to free space.
+
+### What's in a run
+
+You will mostly need the files in each week's folder; the rest is for checking how the run went.
+
+#### Each week: `{output_directory_name}/exercises/Week_{xx}/{module}/`
+- **`{module}_overview.md`:** The week's student handout: the problem, the concepts behind it, how it connects to your dataset, and what students build in each milestone.
+- **`{module}_exercise.py`:** Starter code for students, with `# TODO` steps. It is meant to be incomplete, so its tests fail until the student finishes it.
+- **`{module}_solution.py`:** The complete solution, for instructors. It passed every test before anything else was built from it.
+- **`{module}_test.py`:** Tests students run to check their work, also usable for autograding. See [Using a Week in Class](./TEMPLATES_GUIDE.md#using-a-week-in-class).
+- **`{module}_presentation.pptx`:** The week's lecture slides, built from your run's real results and data.
+
+Supporting files in the same folder:
+- **`{module}_verification.json`:** Whether the solution passed its tests, and which repairs were needed.
+- **`{module}_manifest.json`:** Which pipeline outputs the week is based on.
+- **`{module}_generation_trace.json`** and **`trace/`:** A full record of how the week was made: every AI request and reply, code version, test run and repair.
+- **`{module}_phase2.log`:** The week's build log, useful if something went wrong.
+- **`presentation_assets/`:** Charts and images used in the slides.
+
+#### The whole course: `{output_directory_name}/exercises/`
+- **`requirements.txt`:** The Python packages students need to run the exercises.
+- **`course_syllabus.md`** and **`syllabus_plan.json`:** The planned course, only when the AI planned the weeks for you.
+
+#### The vision pipeline: `{output_directory_name}/`
+- **`curriculum_{level}.md`** and **`curriculum.json`:** The curriculum for your grade level, as a readable document and as data.
+- **`run_summary.json`:** Overall accuracy, AUC-ROC, class balance and per-class metrics.
+- **`confusion_matrix.png`** and **`eval_confusion_matrix.png`:** Confusion matrices across the cross-validation folds and for the final model.
+- **`cv_report.json`:** Model performance per fold.
+- **`results.csv`:** One row per image: its prediction, true label and confidence.
+- **`class_mapping.json`:** Which number stands for which class.
+- **`validation_report.json`:** Checks that each pipeline output is complete and well-formed.
+- **`provenance.json`:** Which results and data each week was built from, with integrity checks.
+- **`parallel_telemetry.json`:** Timing and GPU use across parallel workers, when the run used more than one.
+- **`images/masks/`** and **`images/segmented/`:** Segmentation masks and the segmented images produced by SAM.
+
+#### `models/`
+- The trained DINOv2 classifier weights (`.pth`) and the SAM segmentation weights (`sam_vit_b_.pth`).
+
+---
 
 ## Known Limitations
 
@@ -313,7 +321,7 @@ Thank you for helping improve Smart Curriculum Designer. Contributions may inclu
 
 ## Before Contributing
 
-1. Read the [README.md](README.md), [HOW_TO_USE.md](documentation/HOW_TO_USE.md), and [YAML_CONFIG_GUIDE.md](documentation/YAML_CONFIG_GUIDE.md).
+1. Read the [README.md](../README.md), [HOW_TO_USE.md](./HOW_TO_USE.md), and [YAML_CONFIG_GUIDE.md](./YAML_CONFIG_GUIDE.md).
 2. Review open issues and pull requests to avoid duplicate work.
 3. **Do not submit credentials, private keys, proprietary data, restricted data, sensitive locations, personally identifiable information, or material that you are not authorized to share.**
 4. Use the issue templates to report a problem or propose a change before beginning a substantial contribution.
@@ -347,7 +355,7 @@ By submitting a contribution, you represent that you have the right to submit it
 
 ## Security Issues
 
-Do not report suspected vulnerabilities in a public issue. Follow [SECURITY.md](SECURITY.md).
+Do not report suspected vulnerabilities in a public issue. Follow [SECURITY.md](../SECURITY.md).
 
 # Security Policy
 
@@ -361,7 +369,7 @@ Do not open a public issue for a suspected vulnerability or exposure of credenti
 
 - Security contact: **Jason Seh <seh.1@osu.edu>**
 - Security contact: **Hari Subramoni <subramoni.1@osu.edu>**
-- Backup contact: **[GitHub private security advisory](https://github.com/ICICLE-ai/smart_labeler/security/advisories/new)**
+- Backup contact: **[GitHub private security advisory](https://github.com/ICICLE-ai/curriculum-generator/security/advisories/new)**
 
 Include a concise description, affected version or commit, reproduction steps when safe to provide, potential impact, and any suggested mitigation.
 
