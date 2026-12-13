@@ -11,11 +11,11 @@ def _execution(**overrides):
 
 def test_llm_models_default_per_role_and_override_one_role():
     assert _execution().llm_models.model_dump() == {
-        "planner": "deepseek-v4-flash", "coder": "glm-5", "arbiter": "deepseek-v4-flash", "slide_reviewer": "gemma", "slides": "qwen3-small",
+        "planner": "deepseek-v4-flash", "coder": "glm-5", "arbiter": "deepseek-v4-flash", "slide_reviewer": "gemma", "slides": "deepseek-v4-flash",
         "judge": "kimi",
     }
     models = _execution(llm_models={"coder": "kimi"}).llm_models
-    assert (models.coder, models.planner, models.slides) == ("kimi", "deepseek-v4-flash", "qwen3-small")
+    assert (models.coder, models.planner, models.slides) == ("kimi", "deepseek-v4-flash", "deepseek-v4-flash")
 
 
 def test_llm_kwargs_sets_reasoning_per_model_and_one_cache_salt():
