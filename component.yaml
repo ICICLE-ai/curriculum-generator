@@ -3,7 +3,7 @@
   description: An AI-driven educational framework that integrates automated curriculum generation with an end-to-end computer vision pipeline, enabling experiential AI literacy learning for K-12 and undergraduate education through real-world datasets.
   owner: Hari Subramoni
   primaryThrust: core/AI4CI
-  targetIcicleRelease: "2026-08"
+  targetIcicleRelease: "2026-12"
   componentVersion: 1.2.0
   publicAccess: true
   licenseUrl: https://opensource.org/licenses/BSD-3-Clause
