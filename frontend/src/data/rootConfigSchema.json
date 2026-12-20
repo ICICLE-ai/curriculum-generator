@@ -510,7 +510,7 @@
           "type": "string"
         },
         "slides": {
-          "default": "qwen3-small",
+          "default": "deepseek-v4-flash",
           "title": "Slides",
           "type": "string"
         },

@@ -8,7 +8,6 @@ from digitalagedu.core.llm.schemas import Module, ProblemStatementSchema
 from digitalagedu.core.llm.context import educator_requests_block
 from digitalagedu.core.llm.telemetry import build_telemetry_prompt_summary, format_milestone_subsystems
 
-SUBPROCESS_TIMEOUT_SECONDS = 180
 
 
 class ConceptVisualSpec(BaseModel):
@@ -289,23 +288,6 @@ def build_shorten_prompt(items: List[Tuple[str, int]]) -> str:
                        for n, (text, limit) in enumerate(items, 1))
 
 
-class SlideSplit(BaseModel):
-    """One planned slide's content spread over two slides that each teach part of its point."""
-    first: LessonSlide
-    second: LessonSlide
-
-
-SPLIT_SYSTEM = """You are an expert computing professor. One slide of a lecture deck has more content than fits on a
-slide. Split it into two consecutive slides that together teach the same point: the first introduces it, the second
-continues it. Keep the same section and method. Divide the explanation, key points and evidence between them; each
-slide gets its own visual (the second a different view, not a copy). Reuse only the given evidence numbers, verbatim,
-and never invent new ones. Each slide keeps to the original limits, so both fit comfortably."""
-
-
-def build_split_prompt(slide: LessonSlide) -> str:
-    return f"THE SLIDE THAT DOES NOT FIT (JSON):\n{slide.model_dump_json(indent=2)}"
-
-
 def solution_symbols(solution_code: str) -> List[str]:
     """Names of the top-level functions and classes (and their methods) in the verified solution."""
     try:
@@ -385,155 +367,6 @@ AVAILABLE AUTHENTIC PIPELINE ARTIFACTS:
 DIRECTIVE:
 Plan this week's lecture deck as 10 to 16 slides following the teaching order. Identify the methods the module relies
 on, explain each one before it is used, and finish by applying them to this run's data.{educator_requests_block(educator_requests)}"""
-
-
-SLIDE_BUILDER_SYSTEM = """You are an expert Presentation Designer and Python Developer.
-You build one PowerPoint lecture slide at a time in a stateful Python REPL using `slide_kit` and `visual_kit`.
-The deck is the students' main way to learn this material: each slide teaches ONE idea, clearly and visually.
-
-CRITICAL INVARIANTS:
-1. EXACTLY ONE SLIDE: Your code must add EXACTLY ONE slide to `prs` using `slide_kit`. Do NOT re-create prior slides or call `prs.save()`.
-2. EXPLAINED, NOT DENSE: Show `slide_spec.explanation` in full, in a readable panel or caption next to or under the
-   graphic (at least 12 pt), and `slide_spec.on_slide_text` as short key points; when a fix asks you to shorten a
-   text, shorten it and keep its meaning. Label the graphic in plain words.
-   No other paragraphs: the teacher adds depth from the speaker notes.
-3. A GRAPHIC ON EVERY SLIDE: method slides get a conceptual diagram that makes the mechanism visible (boxes and arrows,
-   an architecture sketch, a before/after); goal and application slides show this run's data or artifact images.
-4. REAL DATA ONLY: Any chart of measurements plots values read from `telemetry`, `artifacts` (images,
-   `artifacts['results_csv']`) or the REAL RUN DATA in the prompt. Conceptual diagrams illustrate ideas and need no
-   numbers. Never use `np.random` or "sample"/"dummy"/"simulated" data. Code that fabricates data is rejected before it runs.
-5. CODE: Only application slides may show code, and only the verified `solution_excerpt`, never code you wrote.
-6. ARTIFACTS: If `artifacts` (`artifacts['raw_sample']`, `artifacts['mask_sample']`, ...) fit the slide, use them as authentic examples.
-7. FREE LAYOUT: Choose the layout this slide needs and vary it from earlier slides. The example in the prompt is one option.
-8. GEOMETRY: The slide is 13.33 x 7.5 in. Keep everything inside x 0.5-12.8 and y 0.4-7.1; `add_header` uses y 0.5-1.7.
-   slide_kit never shrinks text: text that does not fit grows its box, and you will be asked to shorten it, so use
-   fewer words in bigger boxes. Body text at least 12 pt, labels at least 11 pt. Elements must not overlap.
-9. A reviewer checks your slide's geometry and a screenshot of it and may send fixes. You then EDIT the slide in place
-   (it stays in the deck as `prs.slides[-1]`): change only what the fixes name and keep what already worked.
-"""
-
-
-SLIDE_KIT_REFERENCE = """slide = slide_kit.create_slide(prs)            # always first; adds the dark background
-slide_kit.add_header(slide, tag, title, subtitle=None)               # pill + title at y 0.5-1.7
-slide_kit.add_image(slide, x, y, w, h, image_path, caption=None)     # keeps the image's aspect ratio, centered in the box
-slide_kit.add_card(slide, x, y, w, h, title=None, body=None, accent_color=None)
-slide_kit.add_callout_banner(slide, x, y, w, h, text, title)         # gold-accent card for a rule or warning
-slide_kit.add_callout_column(slide, [(title, text), ...], x, y, w, h)  # stacked cards
-slide_kit.add_metric_card(slide, x, y, w, h, label, value, subtext=None)
-slide_kit.add_badge_row(slide, x, y, [(label, value), ...], item_w=2.75, h=0.9)
-slide_kit.add_step_flow(slide, x, y, w, h, steps=[...])              # left-to-right pipeline stages
-slide_kit.add_code_box(slide, x, y, w, h, code=solution_excerpt, title=...)
-slide_kit.add_table(slide, x, y, w, h, headers=[...], rows=[[...], ...])
-slide_kit.add_artifact_comparison(slide, x, y, w, h, original_path, processed_path)
-slide_kit.replace_text(shape, text)                                  # edits: new text, same font; the box grows if needed
-Colors for matplotlib: visual_kit.Colors.{BG, CARD, BORDER, TEXT, MUTED, CYAN, INDIGO, EMERALD, CORAL, GOLD, PURPLE}
-Colors for slide_kit: slide_kit.Theme.{ACCENT_CYAN, ACCENT_INDIGO, ACCENT_EMERALD, ACCENT_CORAL, ACCENT_GOLD, TEXT_PRIMARY, TEXT_MUTED}"""
-
-
-# One example layout shown to the slide builder (a method slide with a drawn diagram); slides are free to differ
-EXAMPLE_SLIDE_LAYOUT = '''slide = slide_kit.create_slide(prs)
-slide_kit.add_header(slide, tag="METHOD", title=slide_spec.title)
-
-# A conceptual diagram: boxes and arrows that make the mechanism visible (no measurements needed)
-fig, ax = plt.subplots(figsize=(8.0, 4.6))
-visual_kit.apply_dark_theme(fig, ax)
-ax.axis("off")
-steps = ["Leaf image", "Encoder", "Features"]
-for i, step in enumerate(steps):
-    ax.text(0.15 + i * 0.35, 0.5, step, ha="center", va="center", fontsize=14, color=visual_kit.Colors.TEXT,
-            bbox=dict(boxstyle="round,pad=0.6", fc=visual_kit.Colors.CARD, ec=visual_kit.Colors.CYAN))
-    if i < len(steps) - 1:
-        ax.annotate("", xy=(0.33 + i * 0.35, 0.5), xytext=(0.27 + i * 0.35, 0.5),
-                    arrowprops=dict(arrowstyle="->", color=visual_kit.Colors.MUTED, lw=2))
-plt.savefig("slide_{index}.png", dpi=150, facecolor=fig.get_facecolor())
-plt.close(fig)
-slide_kit.add_image(slide, 0.6, 1.9, 7.6, 4.9, image_path="slide_{index}.png")
-slide_kit.add_card(slide, 8.5, 1.9, 4.3, 2.6, title="In plain words", body=slide_spec.explanation, body_size=13)
-slide_kit.add_card(slide, 8.5, 4.7, 4.3, 2.1, title="Key points",
-                   body="\\n".join("• " + line for line in slide_spec.on_slide_text))'''
-
-
-# What each section's slides must do, given to the builder with the slide's own spec
-SECTION_GUIDANCE = {
-    "goal": "Show the data and the task: real sample images from `artifacts`, the classes or class counts from "
-            "telemetry, and what the module must output and how success is measured.",
-    "overview": "A map of the methods and how data flows through them (e.g. `add_step_flow` or a drawn pipeline).",
-    "method": "Explain the method's idea with a conceptual diagram. No run numbers and no code on this slide.",
-    "why": "Contrast a naive approach with the method for this domain problem: what goes wrong without it.",
-    "application": "Show how this run applied the methods: real results from telemetry, artifact images, and, if "
-                   "`code_function_name` is set, the verified `solution_excerpt` in a code box.",
-}
-
-
-def build_lesson_slide_prompt(
-    slide: LessonSlide,
-    plan: LessonPlan,
-    index: int,
-    recipe_code: str,
-    artifacts: Optional[Dict[str, str]] = None,
-    telemetry: Optional[Dict[str, Any]] = None,
-    code_function_name: Optional[str] = None,
-    solution_code_excerpt: str = "",
-) -> str:
-    """Prompt for the code of plan slide number `index` (1-based)."""
-    telemetry = telemetry if isinstance(telemetry, dict) else {}
-    run_summary_keys = list(telemetry.get("run_summary", {})) if isinstance(telemetry.get("run_summary"), dict) else []
-    outline = "\n".join(
-        f"{n}. [{s.section}] {s.title}" + ("   <- THIS SLIDE" if n == index else "") for n, s in enumerate(plan.slides, 1)
-    )
-    evidence = "\n".join(f"  * {e.label}: {e.value} ({e.context})" for e in slide.evidence) or "  (none)"
-    method_line = f"\n- Method explained: {slide.method}" if slide.method else ""
-    data_block = "" if slide.section == "method" else f"""
-REAL RUN DATA (plot these values; never invent data):
-{build_telemetry_prompt_summary(telemetry)}
-In code, read them from `telemetry` (keys: {list(telemetry) or 'none'}; telemetry['run_summary'] keys: {run_summary_keys or 'none'}).
-"""
-    code_block = "" if not (slide.section == "application" and code_function_name) else f"""
-VERIFIED CODE (in the REPL as `solution_excerpt`; function `code_function_name` = '{code_function_name}'):
-```python
-{solution_code_excerpt}
-```
-"""
-    return f"""DECK: '{plan.deck_title}' | Domain: '{plan.domain_subtitle}' | Methods: {', '.join(plan.methods)}
-
-DECK OUTLINE (each slide teaches one idea; do not repeat other slides):
-{outline}
-
-THIS SLIDE (in the REPL as `slide_spec`):
-- Section: {slide.section} -> {SECTION_GUIDANCE[slide.section]}{method_line}
-- Title: '{slide.title}'
-- Teaching point (what a student must take away): {slide.teaching_point}
-- Plain-language explanation (show it in full on the slide): {slide.explanation}
-- Key points (show them with the explanation):
-{chr(10).join(f"  * {t}" for t in slide.on_slide_text)}
-- Real evidence for this slide:
-{evidence}
-
-VISUAL:
-- Category: {slide.visual.category}
-- Directive: {slide.visual.visual_idea}
-- Use Artifact: {slide.visual.use_artifact} (Type: {slide.visual.artifact_type or 'None'})
-{data_block}
-AVAILABLE PIPELINE ARTIFACTS IN REPL SCOPE:
-{_artifact_lines(artifacts, "- `artifacts['{k}']` -> '{v}'")}
-{code_block}
-RELEVANT VISUAL RECIPE (how to draw this kind of graphic):
-```python
-{recipe_code or '# Use standard visual_kit or matplotlib calls'}
-```
-
-SLIDE KIT:
-```python
-{SLIDE_KIT_REFERENCE}
-```
-
-ONE EXAMPLE LAYOUT (do not copy it; design the layout this slide needs and vary it from earlier slides):
-```python
-{EXAMPLE_SLIDE_LAYOUT.replace("{index}", str(index))}
-```
-
-DIRECTIVE:
-Write executable Python code that adds EXACTLY ONE slide to `prs` teaching slide {index}'s point."""
 
 
 class SlideReview(BaseModel):

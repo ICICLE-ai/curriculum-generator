@@ -88,17 +88,19 @@ def rebuild_slides(ctx: RebuildContext, requests: List[str]) -> RebuildResult:
     """Rebuilds the deck exactly as week_builder does, into a temp file that replaces the old deck only when a deck
     came back."""
     from digitalagedu.core.llm.presentation_designer import PresentationDesigner
-    from digitalagedu.core.llm.slide_deck_repl import collect_deck_artifacts
+    from digitalagedu.core.llm.deck_artifacts import collect_deck_artifacts
+    from digitalagedu.core.llm.slides.registry import registry_for_run
 
     deck = os.path.join(ctx.module_dir, f"{os.path.basename(ctx.module_dir)}_presentation.pptx")
     temp = deck + ".revising.pptx"
     try:
-        designer = PresentationDesigner(client=ctx.client, model_name=ctx.models.slides, code_client=ctx.code_client,
+        designer = PresentationDesigner(client=ctx.client, model_name=ctx.models.slides,
                                         reviewer_model=ctx.models.slide_reviewer, plan_model=ctx.models.planner)
         saved = designer.generate_presentation_deck(
             module=ctx.module, problem_formulation=ctx.formulation, solution_code=ctx.solution_code,
             telemetry=ctx.telemetry, output_path=temp,
-            artifacts=collect_deck_artifacts(ctx.telemetry_dir, ctx.telemetry), educator_requests=requests)
+            artifacts=collect_deck_artifacts(ctx.telemetry_dir, ctx.telemetry), educator_requests=requests,
+            registry=registry_for_run(ctx.telemetry_dir, ctx.telemetry))
         if not (saved and os.path.exists(saved)):
             return _unchanged("slides", "No new slide deck was produced.")
         os.replace(saved, deck)

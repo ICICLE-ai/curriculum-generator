@@ -7,10 +7,8 @@ env:
 on:
   push:
     branches:
-      - iteration_three
-      - presentation_animations
-      - nrp_llm
-      - pedadogical_testing
+      - main
+      - presentation_updates
   workflow_dispatch: 
 
 jobs:

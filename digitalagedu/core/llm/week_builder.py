@@ -29,7 +29,8 @@ from digitalagedu.core.llm.context import (
 )
 from digitalagedu.core.llm.sandbox import clean_code_snippet
 from digitalagedu.core.llm.presentation_designer import PresentationDesigner
-from digitalagedu.core.llm.slide_deck_repl import collect_deck_artifacts
+from digitalagedu.core.llm.deck_artifacts import collect_deck_artifacts
+from digitalagedu.core.llm.slides.registry import registry_for_run
 from digitalagedu.core.llm.generation_trace import GenerationTrace, condense_log
 from digitalagedu.core.llm.self_healing import ContractRevisionNeeded, verify_with_self_healing
 from digitalagedu.core.llm import gates, lineage
@@ -154,7 +155,7 @@ def build_week(run: WeekRun, module: Module, prepared_formulation: Optional[Prob
             workflow_run_id=telemetry.get("provenance", {}).get("workflow_run_id"), manifest=run.known_manifest
         )
         gates.configure(getattr(getattr(run.root_config, "execution", None), "quality_gates", "log"))
-        presentation_designer = PresentationDesigner(client=client, model_name=models.slides, code_client=code_client,
+        presentation_designer = PresentationDesigner(client=client, model_name=models.slides,
                                                      reviewer_model=models.slide_reviewer, plan_model=models.planner)
         try:
             # Steps 0-3 rerun once with a revised contract if the Arbiter rules the contract at fault
@@ -313,7 +314,8 @@ def build_week(run: WeekRun, module: Module, prepared_formulation: Optional[Prob
                 telemetry=telemetry,
                 output_path=out("presentation.pptx"),
                 artifacts=collect_deck_artifacts(run.telemetry_dir, telemetry),
-                trace=trace
+                trace=trace,
+                registry=registry_for_run(run.telemetry_dir, telemetry),
             )
             if not (saved_deck and os.path.exists(saved_deck)):
                 raise RuntimeError(f"Presentation deck was not generated for module '{module.id}'.")

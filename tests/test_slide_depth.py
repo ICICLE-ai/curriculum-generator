@@ -43,18 +43,3 @@ def test_planner_prompt_uses_real_accuracy():
     assert "94.5" in prompt and "90.57" not in prompt and "0.9709" not in prompt
     assert "def f2()" in prompt  # every component, not just the first two
     assert "line_59" in prompt  # whole solution, not the first 45 lines
-
-
-@pytest.mark.parametrize("recipe_id", [
-    "recipe_confusion_matrix", "recipe_metric_comparison", "recipe_class_distribution", "recipe_metric_kpi_badges",
-])
-def test_telemetry_recipes_run_on_real_keys(recipe_id, tmp_path):
-    from digitalagedu.core.llm.slide_deck_repl import SlideDeckRepl
-    from digitalagedu.core.llm.visuals.visual_recipes import VISUAL_RECIPES
-
-    text = next(r["text"] for r in VISUAL_RECIPES if r["id"] == recipe_id)
-    code = re.search(r"```python\n(.*?)```", text, re.S).group(1)
-    repl = SlideDeckRepl(output_path=str(tmp_path / "d.pptx"), telemetry=TELEMETRY, solution_code="", temp_dir=str(tmp_path))
-    ok, msg = repl.execute_snippet(code)
-    assert ok, msg
-    assert len(repl.prs.slides) == 1

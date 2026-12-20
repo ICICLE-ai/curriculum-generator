@@ -56,3 +56,5 @@ dev/
 
 # Agents
 .archify/
+.claude/
+spec/
