@@ -4,7 +4,7 @@ bound and when the run is reconciled, so a reference accepted for a week is neve
 import json
 import os
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from digitalagedu.core.artifact_validator import compute_file_sha256
 from digitalagedu.core.writer import write_file
@@ -21,9 +21,11 @@ def names_artifact(ref: Any, art: Dict[str, Any]) -> bool:
 
 
 def resolve_source_artifacts(problem_formulation: ProblemStatementSchema, known_manifest: List[Dict[str, Any]],
-                             module: Module, clean_id: str) -> List[str]:
-    """Agent 0's source_artifacts as verified artifact ids, with domain-agnostic fallbacks when none resolve."""
+                             module: Module, clean_id: str) -> Tuple[List[str], str]:
+    """Agent 0's source_artifacts as verified artifact ids, with domain-agnostic fallbacks when none resolve, and the
+    rule that bound them: agent0, module_references, token_overlap, first_artifact or none."""
     valid_source_arts = []
+    rule = "agent0"
     unresolved_source_arts = []
 
     for art_ref in list(getattr(problem_formulation, "source_artifacts", []) or []):
@@ -37,6 +39,7 @@ def resolve_source_artifacts(problem_formulation: ProblemStatementSchema, known_
         print(f"  -> [Lineage Contract Violation] Agent 0 emitted unresolved artifact IDs: {unresolved_source_arts}")
 
     if not valid_source_arts and known_manifest:
+        rule = "module_references"
         clean_id_lower = clean_id.lower()
         mod_id_lower = str(module.id).lower()
 
@@ -49,6 +52,7 @@ def resolve_source_artifacts(problem_formulation: ProblemStatementSchema, known_
 
         # Token overlap matching between module identifier and artifact metadata
         if not valid_source_arts:
+            rule = "token_overlap"
             mod_tokens = set(re.findall(r"[a-zA-Z0-9]+", clean_id_lower))
             for art in known_manifest:
                 art_id = art.get("artifact_id")
@@ -58,13 +62,14 @@ def resolve_source_artifacts(problem_formulation: ProblemStatementSchema, known_
 
         # If still empty, bind to the first registered workflow artifact
         if not valid_source_arts and known_manifest[0].get("artifact_id"):
+            rule = "first_artifact"
             valid_source_arts.append(known_manifest[0]["artifact_id"])
 
-    return sorted(set(valid_source_arts))
+    return sorted(set(valid_source_arts)), rule if valid_source_arts else "none"
 
 
 def write_module_manifest(path: str, module: Module, source_arts: List[str], telemetry: Dict[str, Any],
-                          root_config: Any, config_path: str):
+                          root_config: Any, config_path: str, binding_rule: Optional[str] = None):
     """Writes <module>_manifest.json; strict Pydantic validation fails if any lineage field is missing."""
     prov_meta = telemetry.get("provenance", {})
     workflow_run_id = (
@@ -99,7 +104,8 @@ def write_module_manifest(path: str, module: Module, source_arts: List[str], tel
         learner_role="student_practitioner",
         permitted_representation="authentic_telemetry_fixture",
         selection_rule="pedagogical_subsystem_contract_decomposition",
-        validation_status=prov_meta.get("validation_status", "VERIFIED")
+        validation_status=prov_meta.get("validation_status", "VERIFIED"),
+        binding_rule=binding_rule,
     )
     write_file(path, lambda f: json.dump(manifest_obj.model_dump(), f, indent=2))
     print(f"  -> Saved Validated Module Manifest (Artifact Linkage): {path}")

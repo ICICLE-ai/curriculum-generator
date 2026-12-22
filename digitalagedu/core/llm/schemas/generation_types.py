@@ -107,4 +107,5 @@ class ModuleManifestSchema(BaseModel):
     permitted_representation: str = Field(..., min_length=1, description="Permitted representation format")
     selection_rule: str = Field(..., min_length=1, description="Pedagogical artifact selection rule")
     validation_status: str = Field(default="VERIFIED", pattern="^(VERIFIED|FAILED)$", description="Workflow validation status")
+    binding_rule: Optional[str] = Field(default=None, description="How source_artifacts were bound: agent0 (its own choice) or a fallback (lineage.resolve_source_artifacts); None in older manifests")
 

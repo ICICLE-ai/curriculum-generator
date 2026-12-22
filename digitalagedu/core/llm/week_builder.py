@@ -178,7 +178,7 @@ def build_week(run: WeekRun, module: Module, prepared_formulation: Optional[Prob
                         fixture_note=fixture_note
                     )
 
-                source_arts = lineage.resolve_source_artifacts(problem_formulation, run.known_manifest, module, clean_id)
+                source_arts, binding_rule = lineage.resolve_source_artifacts(problem_formulation, run.known_manifest, module, clean_id)
                 overview_content = problem_formulation.markdown_overview or f"# {problem_formulation.title}\n\n{problem_formulation.problem_statement}"
                 if source_arts:
                     overview_content += "\n\n## Workflow Evidence & Artifact Lineage\n"
@@ -188,7 +188,7 @@ def build_week(run: WeekRun, module: Module, prepared_formulation: Optional[Prob
                 print(f"  -> Saved Student Overview: {out('overview.md')}")
 
                 lineage.write_module_manifest(out("manifest.json"), module, source_arts, telemetry, run.root_config,
-                                              run.config_path)
+                                              run.config_path, binding_rule)
                 result.source_arts = source_arts
 
                 # Trace: Agent 0's contract, derived from the Phase 1 artifacts it was bound to (and the verdict on a revision)

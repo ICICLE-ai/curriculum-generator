@@ -78,7 +78,7 @@ def _stub_week(monkeypatch, tmp_path, names=("a", "b")):
     for i, n in enumerate(names, 1):
         (tmp_path / f"Week_{i:02d}" / n).mkdir(parents=True)
     monkeypatch.setattr(run, "list_finished_weeks", lambda d: [str(tmp_path / f"Week_{i:02d}" / n) for i, n in enumerate(names, 1)])
-    monkeypatch.setattr(run, "evaluate_week", lambda d, out, c, m, *a: {**REC, "module_id": d.replace("\\", "/").split("/")[-1],
+    monkeypatch.setattr(run, "evaluate_week", lambda d, out, c, m, *a, **k: {**REC, "module_id": d.replace("\\", "/").split("/")[-1],
                                                                         "week": 1 if d.endswith("a") else 2})
 
 

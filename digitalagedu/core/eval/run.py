@@ -5,16 +5,19 @@ import os
 import time
 import traceback
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Literal, Optional, Sequence
 
 from pydantic import BaseModel
 
 from digitalagedu.core import timing
-from digitalagedu.core.eval import bloom, findings, judge, scaffold, sim_learner
+from digitalagedu.core.eval import artifact_use, bloom, findings, geval, judge, scaffold, sim_learner
 from digitalagedu.core.eval.llm import structured
 from digitalagedu.core.eval.load import list_finished_weeks, load_week, render_slides
 from digitalagedu.core.llm.telemetry import build_telemetry_prompt_summary, load_phase1_telemetry
 from digitalagedu.core.writer import write_file
+
+
+Scoring = Literal["integer", "geval"]  # one call with whole scores (judge.py), or G-Eval's weighted scores (geval.py)
 
 
 class _Log:
@@ -49,6 +52,8 @@ def _csv_rows(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
     for r, j in enumerate(rec.get("judge") or []):
         for dim, s in (j.get("scores") or {}).items():
             add(f"rubric.{dim}", s["score"], r)
+            if "weighted" in s:
+                add(f"rubric_w.{dim}", s["weighted"], r)
     flags = (rec.get("bloom") or {}).get("flags") or {}
     if flags:
         add("bloom.coverage", flags["coverage"])
@@ -67,18 +72,23 @@ def _csv_rows(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
     if sc:
         add("scaffold.steps_unlocking_nothing", len(sc["steps_unlocking_nothing"]))
         add("scaffold.stubs", len(rec["scaffold"]["stubs"]))
+    use = rec.get("artifact_use") or {}
+    if "declared" in use:
+        add("artifact_use.precision", use["precision"])
+        add("artifact_use.declared", len(use["declared"]))
+        add("artifact_use.undeclared_opened", len(use["undeclared_opened"]))
     add("text_chars", rec.get("text_chars"))  # guard: do scores just track length?
     return rows
 
 
 def evaluate_week(module_dir: str, out_dir: str, client, model: str, run_facts: str, student_level: str,
                   rubric, repeat: int, log, fixture_dirs: Sequence[str] = (), quiz: Optional[Any] = None,
-                  run_scaffold: bool = True) -> Dict[str, Any]:
+                  run_scaffold: bool = True, scoring: Scoring = "integer") -> Dict[str, Any]:
     """Scores one week. `fixture_dirs` are the run's Phase 1 outputs the exercise reads (for the TODO check); a
     given `quiz` is reused instead of writing one, so damaged copies of a week are tested on the same questions."""
     bundle = load_week(module_dir)
     rec: Dict[str, Any] = {"module_id": bundle.module_id, "week": bundle.week, "model": model,
-                           "student_level": student_level, "objectives": bundle.objectives}
+                           "scoring": scoring, "student_level": student_level, "objectives": bundle.objectives}
     slide_dir = os.path.join(out_dir, f"Week_{bundle.week:02d}_{bundle.module_id}_slides")
     _timed(rec, "slides", lambda: dict(zip(("pngs", "texts"), render_slides(bundle.deck_path, slide_dir))), log)
     pngs = (rec["slides"] or {}).get("pngs") or []
@@ -102,8 +112,8 @@ def evaluate_week(module_dir: str, out_dir: str, client, model: str, run_facts: 
         rec["quiz"] = {"error": repr(err)}
     for r in range(repeat):
         holder: Dict[str, Any] = {}
-        _timed(holder, "judge", lambda: judge.score_week(client, model, bundle, pngs, texts, run_facts,
-                                                          student_level, rubric), log)
+        _timed(holder, "judge", lambda: (geval if scoring == "geval" else judge).score_week(
+            client, model, bundle, pngs, texts, run_facts, student_level, rubric), log)
         rec["judge"].append(holder["judge"])
         if quiz is not None:
             def sim():
@@ -157,27 +167,29 @@ def _write_findings(out_dir: str, scored: List[Dict[str, Any]], root_config: Any
 
 
 def evaluate_run(exercises_dir: str, telemetry_dir: Optional[str], root_config: Any, client, model: str,
-                 budget_minutes: Optional[float] = None, repeat: int = 1) -> str:
+                 budget_minutes: Optional[float] = None, repeat: int = 1, scoring: Scoring = "integer") -> str:
     """Scores every finished week; returns the evaluation dir. Writes only under <exercises_dir>/evaluation/, its
     timing (timing.jsonl, timing_summary.json) included."""
     with timing.recording(timing.events_file(exercises_dir, "eval"), "eval"):
         try:
-            return _evaluate_run(exercises_dir, telemetry_dir, root_config, client, model, budget_minutes, repeat)
+            return _evaluate_run(exercises_dir, telemetry_dir, root_config, client, model, budget_minutes, repeat, scoring)
         finally:
             timing.write_summary(exercises_dir, os.path.join(exercises_dir, "evaluation"))
 
 
 def _evaluate_run(exercises_dir: str, telemetry_dir: Optional[str], root_config: Any, client, model: str,
-                  budget_minutes: Optional[float], repeat: int) -> str:
+                  budget_minutes: Optional[float], repeat: int, scoring: Scoring) -> str:
     out_dir = os.path.join(exercises_dir, "evaluation")
     os.makedirs(out_dir, exist_ok=True)
     log = _Log(os.path.join(out_dir, "evaluation.log"))
     run_facts = build_telemetry_prompt_summary(load_phase1_telemetry(telemetry_dir) if telemetry_dir else {})
     student_level = root_config.curriculum.level
     rubric = judge.load_rubric()
+    if scoring == "geval":
+        geval.load_steps(rubric)  # a missing checklist stops the job now, not once per week
     weeks = list_finished_weeks(exercises_dir)
     model = _working_judge(client, model, log)
-    log(f"Scoring {len(weeks)} finished week(s) with {model}, repeat={repeat}, budget={budget_minutes or 'none'} min")
+    log(f"Scoring {len(weeks)} finished week(s) with {model}, {scoring} scoring, repeat={repeat}, budget={budget_minutes or 'none'} min")
 
     started, rows, scored = time.monotonic(), [], []
     for module_dir in weeks:
@@ -191,7 +203,10 @@ def _evaluate_run(exercises_dir: str, telemetry_dir: Optional[str], root_config:
             try:
                 with timing.stage(week_tag.lower(), module=name):
                     rec = {"status": "ok", **evaluate_week(module_dir, out_dir, client, model, run_facts, student_level,
-                                                            rubric, repeat, log, [telemetry_dir] if telemetry_dir else [])}
+                                                            rubric, repeat, log, [telemetry_dir] if telemetry_dir else [],
+                                                            scoring=scoring)}
+                    if telemetry_dir:
+                        _timed(rec, "artifact_use", lambda: artifact_use.artifact_use(module_dir, telemetry_dir), log)
                 rows += _csv_rows(rec)
                 scored.append(rec)
             except Exception as err:  # one bad week never stops the others

@@ -120,7 +120,7 @@ def test_budget_skips_remaining_weeks(tmp_path, monkeypatch):
     _week(tmp_path, 2, "b")
     clock = itertools.chain([0, 0], itertools.repeat(7200))  # start, week 1 check, then 2 h later
     monkeypatch.setattr(run, "time", SimpleNamespace(monotonic=lambda: next(clock)))  # run's clock only
-    monkeypatch.setattr(run, "evaluate_week", lambda d, *a: {"module_id": "a", "week": 1})
+    monkeypatch.setattr(run, "evaluate_week", lambda d, *a, **k: {"module_id": "a", "week": 1})
     run.evaluate_run(str(tmp_path), None, CONFIG, None, "m", budget_minutes=60)
     status = json.loads((tmp_path / "evaluation" / "Week_02_b_evaluation.json").read_text(encoding="utf-8"))["status"]
     assert status == "skipped_budget"

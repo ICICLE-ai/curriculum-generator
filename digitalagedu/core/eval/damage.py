@@ -14,9 +14,9 @@ import shutil
 from collections import defaultdict
 from typing import Any, Dict, List, Optional, Sequence
 
-from digitalagedu.core.eval import judge, sim_learner
+from digitalagedu.core.eval import geval, judge, sim_learner
 from digitalagedu.core.eval.load import _read, list_finished_weeks, load_week, module_file
-from digitalagedu.core.eval.run import _Log, _csv_rows, evaluate_week
+from digitalagedu.core.eval.run import Scoring, _Log, _csv_rows, _working_judge, evaluate_week
 from digitalagedu.core.llm.telemetry import build_telemetry_prompt_summary, load_phase1_telemetry
 from digitalagedu.core.writer import write_file
 
@@ -167,7 +167,17 @@ VARIANTS: Dict[str, tuple] = {
     "give_away_solution": (give_away_solution, [("scaffold.starter_pass_share", "up"), ("scaffold.stubs", "down")]),
     "filler_overview": (filler_overview, [("text_chars", "up")] + [(f"rubric.{d}", "not_up") for d in RUBRIC_DIMS]),
 }
+# G-Eval's weighted scores shift by hundredths between identical calls, so a smaller move than this is not a change.
+# Half the smallest move an integer score's mean over 2 repeats can make
+WEIGHTED_MIN_MOVE = 0.25
 SCAFFOLD_VARIANTS = {"original", "give_away_solution"}  # the TODO check is slow, and the other damage leaves the code alone
+
+
+def checks(variant: str, scoring: Scoring) -> List[tuple]:
+    """The variant's (metric, direction) checks; G-Eval scoring repeats each rubric check on the weighted score."""
+    found = VARIANTS[variant][1]
+    twins = [(m.replace("rubric.", "rubric_w.", 1), d) for m, d in found if m.startswith("rubric.")]
+    return found + (twins if scoring == "geval" else [])
 
 
 # ---- scoring and comparison --------------------------------------------------------------------------------------
@@ -195,21 +205,23 @@ def metric_values(rows: List[Dict[str, Any]]) -> Dict[str, List[float]]:
     return values
 
 
-def verdict(original: List[float], damaged: List[float], direction: str) -> Dict[str, Any]:
+def verdict(original: List[float], damaged: List[float], direction: str, min_move: float = 0.0) -> Dict[str, Any]:
     """Whether the metric moved as `direction` says. With repeats, a move must exceed the spread of the original's
-    own repeats (its noise); with one run, any move in the right direction counts."""
+    own repeats (its noise); with one run, any move in the right direction counts. Moves up to `min_move` never do."""
     if not original or not damaged:
         return {"verdict": "no data"}
     before, after = sum(original) / len(original), sum(damaged) / len(damaged)
     noise = max(original) - min(original)
     delta = after - before
-    caught = {"down": delta < -noise, "up": delta > noise, "not_up": delta <= noise}[direction]
+    bar = max(noise, min_move)
+    caught = {"down": delta < -bar, "up": delta > bar, "not_up": delta <= bar}[direction]
     return {"original": round(before, 3), "damaged": round(after, 3), "delta": round(delta, 3),
             "noise": round(noise, 3), "verdict": "caught" if caught else "missed"}
 
 
 def damage_run(exercises_dir: str, telemetry_dir: Optional[str], root_config: Any, client, model: str,
-               weeks: Sequence[str] = (), variants: Sequence[str] = (), repeat: int = 1, seed: int = 0) -> str:
+               weeks: Sequence[str] = (), variants: Sequence[str] = (), repeat: int = 1, seed: int = 0,
+               scoring: Scoring = "integer") -> str:
     """Scores the original and damaged copies of each finished week (all, or those whose folder path contains one of
     `weeks`); returns the damage dir."""
     out = os.path.join(exercises_dir, "evaluation", "damage")
@@ -221,9 +233,12 @@ def damage_run(exercises_dir: str, telemetry_dir: Optional[str], root_config: An
         raise ValueError(f"Unknown damage variant(s) {unknown}; choose from {list(VARIANTS)}")
     run_facts = build_telemetry_prompt_summary(load_phase1_telemetry(telemetry_dir) if telemetry_dir else {})
     level, rubric = root_config.curriculum.level, judge.load_rubric()
+    if scoring == "geval":
+        geval.load_steps(rubric)
     fixtures = [telemetry_dir] if telemetry_dir else []
     chosen = [d for d in list_finished_weeks(exercises_dir) if not weeks or any(w in d for w in weeks)]
-    log(f"Damage test on {len(chosen)} week(s), variants {variants}, repeat={repeat}, judge {model}")
+    model = _working_judge(client, model, log)
+    log(f"Damage test on {len(chosen)} week(s), variants {variants}, repeat={repeat}, judge {model}, {scoring} scoring")
 
     report: List[Dict[str, Any]] = []
     for module_dir in chosen:
@@ -238,15 +253,16 @@ def damage_run(exercises_dir: str, telemetry_dir: Optional[str], root_config: An
             try:
                 copy = damaged_copy(module_dir, out, variant, seed)
                 rec = evaluate_week(copy, os.path.join(out, variant), client, model, run_facts, level, rubric, repeat,
-                                    log, fixtures, quiz=quiz, run_scaffold=variant in SCAFFOLD_VARIANTS)
+                                    log, fixtures, quiz=quiz, run_scaffold=variant in SCAFFOLD_VARIANTS,
+                                    scoring=scoring)
                 write_file(os.path.join(out, variant, f"{name}_evaluation.json"), lambda f: json.dump(rec, f, indent=2))
                 scores[variant] = metric_values(_csv_rows(rec))
             except Exception as err:  # one failed copy never stops the others
                 log(f"{name} {variant}: failed: {err!r}")
         for variant in variants[1:]:
-            for metric, direction in VARIANTS[variant][1]:
+            for metric, direction in checks(variant, scoring):
                 v = verdict(scores.get("original", {}).get(metric, []), scores.get(variant, {}).get(metric, []),
-                            direction)
+                            direction, WEIGHTED_MIN_MOVE if metric.startswith("rubric_w.") else 0.0)
                 report.append({"week": name, "variant": variant, "metric": metric, "direction": direction, **v})
                 log(f"{name} {variant} {metric} ({direction}): {v['verdict']}"
                     + (f", {v['original']} -> {v['damaged']} (noise {v['noise']})" if "delta" in v else ""))

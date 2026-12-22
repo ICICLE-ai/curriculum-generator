@@ -58,6 +58,12 @@ def _exact(layout: str, accessed: Sequence[str]) -> set:
     return found
 
 
+def run_relative(accessed: Sequence[str], fixture_dirs: Sequence[str]) -> List[str]:
+    """Accessed paths relative to the run directory: ./outputs/<run>/x (the sandbox's mirror) and x are one file."""
+    mirrors = [os.path.normpath(d).replace(os.sep, "/") + "/" for d in fixture_dirs if d and not os.path.isabs(d)]
+    return sorted({next((rel[len(m):] for m in mirrors if rel.startswith(m)), rel) for rel in accessed})
+
+
 def _widened(layout: str, accessed: Sequence[str], fixture_dirs: Sequence[str]) -> set:
     """Exact plus everything under the top-level fixture folders touched (outputs/<run>/<folder> for the mirror)."""
     mirrors = [os.path.normpath(d).replace(os.sep, "/") for d in fixture_dirs if d and not os.path.isabs(d)]
@@ -168,7 +174,8 @@ def build_student_pack(module_dir: str, fixture_dirs: Sequence[str], accessed: O
         with zipfile.ZipFile(out("student_pack.zip")) as z:
             count = len(z.namelist())
         info = {"verified": passed, "files": count, "bytes": os.path.getsize(out("student_pack.zip")),
-                "teacher_bytes": os.path.getsize(out("teacher_pack.zip"))}
+                "teacher_bytes": os.path.getsize(out("teacher_pack.zip")),
+                "accessed": run_relative(accessed, fixture_dirs)}
         write_file(out("student_pack.json"), lambda f: json.dump(info, f, indent=2))
         print(f"  -> [Student Pack] {name}: {passed}, {count} files, {info['bytes']} bytes (teacher {info['teacher_bytes']})")
         return info

@@ -127,3 +127,9 @@ def test_index_lists_packs_with_job_relative_paths(tmp_path, run_dir):
     assert e["teacher"]["path"] == f"exercises/Week_01/{NAME}/{NAME}_teacher_pack.zip"
     assert e["student"]["bytes"] == os.path.getsize(os.path.join(tmp_path, e["student"]["path"]))
     assert e["teacher"]["bytes"] > e["student"]["bytes"]
+
+
+def test_pack_json_saves_what_the_run_read(tmp_path, run_dir):
+    solution = "def load():\n    return open('outputs/run/images/a.txt').read()\n"
+    module_dir = _week(tmp_path, solution, f"from {NAME}_exercise import *\n\ndef test_load():\n    assert load() == 'a.txt'\n")
+    assert build_student_pack(module_dir, [run_dir])["accessed"] == ["images/a.txt"]

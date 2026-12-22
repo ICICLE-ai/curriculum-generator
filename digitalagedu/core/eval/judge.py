@@ -23,13 +23,14 @@ def rubric_text(rubric: List[Dict[str, Any]]) -> str:
     )
 
 
-def score_week(client, model: str, bundle: WeekBundle, slide_pngs: List[str], slide_texts: List[str],
-               run_facts: str, student_level: str, rubric: List[Dict[str, Any]]) -> Dict[str, Any]:
+def materials(bundle: WeekBundle, slide_pngs: List[str], slide_texts: List[str], run_facts: str,
+              student_level: str) -> str:
+    """The week as the judge reads it (the slide screenshots are sent after this text)."""
     objectives = "\n".join(f"- {o}" for o in bundle.objectives) or "(none recorded)"
     slides = ("The slide screenshots follow, in order." if slide_pngs else
               "Slides could not be rendered; their text, in order:\n"
               + "\n\n".join(f"[Slide {i + 1}]\n{t}" for i, t in enumerate(slide_texts)))
-    text = (
+    return (
         f"STUDENT LEVEL: {student_level}\nWEEK {bundle.week}: {bundle.module_id}\n\n"
         f"RUN DATA THE WEEK SHOULD TEACH FROM:\n{clip(run_facts, 4000)}\n\n"
         f"STATED LEARNING OBJECTIVES:\n{objectives}\n\n"
@@ -37,13 +38,17 @@ def score_week(client, model: str, bundle: WeekBundle, slide_pngs: List[str], sl
         f"STARTER EXERCISE:\n```python\n{clip(bundle.exercise)}\n```\n\n"
         f"UNIT TESTS (the exercise's assessment):\n```python\n{clip(bundle.tests)}\n```\n\n{slides}"
     )
+
+
+def score_week(client, model: str, bundle: WeekBundle, slide_pngs: List[str], slide_texts: List[str],
+               run_facts: str, student_level: str, rubric: List[Dict[str, Any]]) -> Dict[str, Any]:
     verdict = structured(
         client, model, RubricVerdict,
         "You are an experienced instructor reviewing one week of course materials before using them. Score every "
         "rubric dimension below from 1 to 5 using its anchors. For each, first cite specific evidence (quotes, slide "
         "numbers, test names), then give the score. Polish and length are not quality: judge what students would "
         f"learn.\n\nRUBRIC:\n{rubric_text(rubric)}",
-        user_content(text, slide_pngs),
+        user_content(materials(bundle, slide_pngs, slide_texts, run_facts, student_level), slide_pngs),
     )
     wanted = [d["id"] for d in rubric]
     got = {s.dimension: s.model_dump() for s in verdict.scores if s.dimension in wanted}

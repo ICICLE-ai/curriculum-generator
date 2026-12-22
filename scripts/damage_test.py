@@ -29,6 +29,8 @@ def main():
     parser.add_argument("--repeat", type=int, default=2, help="Judge and learner runs per copy, for the noise estimate")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--model", help="Override execution.llm_models.judge")
+    parser.add_argument("--scoring", choices=["integer", "geval"], default="integer",
+                        help="integer: one call, whole scores. geval: one call per dimension, probability-weighted")
     parser.add_argument("--from-run", help="A finished job's directory: its Phase 1 outputs and finished weeks are "
                                            "copied into the current directory first (the Tapis evaluation job)")
     args = parser.parse_args()
@@ -44,7 +46,7 @@ def main():
     configure_model_slots(dict(execution.llm_concurrency or {}))
     client = get_instructor_client(base_url=execution.llm_base_url)
     damage_run(os.path.join(run_dir, "exercises"), run_dir, config, client, args.model or execution.llm_models.judge,
-               weeks=args.weeks, variants=args.variants, repeat=args.repeat, seed=args.seed)
+               weeks=args.weeks, variants=args.variants, repeat=args.repeat, seed=args.seed, scoring=args.scoring)
 
 
 if __name__ == "__main__":

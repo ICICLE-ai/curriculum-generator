@@ -1,0 +1,45 @@
+# G-Eval evaluation steps (geval.py), written by minimax with scripts/geval_steps.py, then edited by hand. Frozen: changing them
+# makes new scores incomparable with old ones.
+revision_effort:
+- Read the stated objectives and student overview; check the week's content matches the stated student level and prerequisites.
+- Inspect the starter exercise files for correctness, missing scaffolding, and instructions a student could follow.
+- Read the unit tests; confirm they align with the objectives and agree with the behavior the starter describes.
+- Scan the slides for factual accuracy, coherent sequencing, and agreement with the exercise and tests.
+- Check the run data for internal consistency with what the slides and unit tests show about behavior.
+- List the substantive fixes needed across all materials, then weigh that list against the revision anchors to assign a score.
+technical_accuracy:
+- Read the objective and student overview to learn the topic and stated student level.
+- Open the starter exercise and unit tests; check each equation, formula, and expected value against the stated task.
+- Verify every claim in the slides that asserts behavior, result, or performance; flag any mismatch with the exercise or tests.
+- Check code samples, imports, and API usage for correctness and consistency with the described logic.
+- Compare slide content with run data; confirm stated outputs and observations match what the data shows.
+- Weigh the errors found against the anchors, then assign the score.
+level_fit:
+- Start by reading the stated student level in the objectives and student overview; keep it as your fixed reference.
+- Scan the slides for technical vocabulary; note which terms are defined in the materials and which appear without explanation.
+- 'Judge math depth in the slides and worked examples: note required algebra, probability, or calculus background beyond the
+  stated level.'
+- 'Read the starter exercise and unit tests for code complexity: check required concepts, data structures, and API familiarity.'
+- Check the run data and outputs for any concept or interpretation step that presupposes knowledge beyond the stated level.
+- Weigh the collected mismatches, hard sections, and easy/trivial sections against the anchors, then assign the score.
+objective_assessment_alignment:
+- List each stated learning objective from the objectives section, keeping the level wording as given.
+- Read the starter exercise and slides; note which objectives the task actually requires the student to perform.
+- Read each unit test; record which objective, if any, its assertions verify, and at what level of sophistication.
+- Check whether slides and run data supply the knowledge needed for each tested objective, flagging objectives only mentioned
+  in prose.
+- Weigh the mapped objectives and their levels against the anchors, then assign the score.
+real_data_use:
+- Read the run data given with the materials and note its specific files, counts, class names and results.
+- Check whether slide examples reproduce actual rows, values, or outputs from that run.
+- Open the starter exercise and find any values, fixtures, or expected results copied from the run.
+- Read the unit tests for assertions that encode real run outputs rather than toy or invented numbers.
+- Trace each stated objective to see whether achieving it requires the run's actual data.
+- Weigh how much of the teaching depends on the run's data against the anchors, from generic to data-driven throughout.
+exercise_clarity:
+- Read the exercise instructions and starter code; list every action a student must perform.
+- Check each required action has explicit instructions, naming files, functions, and expected outputs.
+- Compare starter code with unit tests; note any test-referenced names or behavior the starter does not provide.
+- Look for setup prerequisites (dependencies, commands, data files) stated anywhere in the materials.
+- Note ambiguity or missing scaffolding that would block finishing, and any place instructor help is needed.
+- Weigh those gaps against the anchors, then assign the score.
