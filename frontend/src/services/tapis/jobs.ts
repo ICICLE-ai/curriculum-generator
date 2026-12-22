@@ -649,7 +649,8 @@ export function submitRevision(token: string, parent: TapisJob, plan: RevisionPl
     suffix: '-rev',
     description: `Educator revision of ${parent.name} (${plan.weeks.length} weeks)`,
     parentDirEnv: 'REVISE_FROM_DIR',
-    env: [{ key: 'REVISION_PLAN', value: JSON.stringify(plan) }],
+    // base64 of the UTF-8 JSON: Singularity parses --env as CSV, so raw JSON quotes stop the container from starting
+    env: [{ key: 'REVISION_PLAN', value: btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(plan)))) }],
     notes: { rerun: 'phase3', weeks: plan.weeks.map((w) => `Week_${String(w.week).padStart(2, '0')}/${w.module_id}`) },
   });
 }

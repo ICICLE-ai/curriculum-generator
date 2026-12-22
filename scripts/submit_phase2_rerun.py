@@ -66,7 +66,9 @@ def job_payload(parent, root_dir, task, weeks, eval_args, refresh, app_id=None, 
         env = [{"key": "VLM_TEST", "value": "1"}, {"key": "VLM_SHOTS_DIR", "value": from_dir}]
         env += [{"key": k, "value": v} for k, v in (vlm_env or {}).items() if v]
     elif task == "revise":
-        env = [{"key": "REVISE_FROM_DIR", "value": from_dir}, {"key": "REVISION_PLAN", "value": revision_plan}]
+        # base64: Singularity parses --env as CSV, so raw JSON quotes stop the container from starting
+        env = [{"key": "REVISE_FROM_DIR", "value": from_dir},
+               {"key": "REVISION_PLAN", "value": base64.b64encode(revision_plan.encode()).decode()}]
     elif script is None:
         env = [{"key": "RERUN_FROM_DIR", "value": from_dir}, {"key": "RERUN_WEEKS", "value": weeks}]
     else:

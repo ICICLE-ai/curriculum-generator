@@ -116,9 +116,9 @@ def evaluate_week(module_dir: str, out_dir: str, client, model: str, run_facts: 
     return rec
 
 
-# Takes images and wrote none of the week (glm-5 code, qwen3 slides, deepseek plans); it did review the slides while
-# they were built, so its scores lean kinder than kimi's
-FALLBACK_JUDGE = "gemma"
+# Takes images and wrote none of the week (glm-5 code, deepseek plans and slides). Not gemma: it reviewed the slides
+# while they were built, so its scores lean kind. If slides move to qwen3-small, qwen would judge its own family
+FALLBACK_JUDGE = "qwen"
 
 
 class _Ping(BaseModel):
@@ -127,7 +127,7 @@ class _Ping(BaseModel):
 
 def _working_judge(client, model: str, log) -> str:
     """`model` if it answers, else FALLBACK_JUDGE for the whole run (one judge per run keeps its scores comparable).
-    kimi answered 503 for 8+ hours on 2026-12-06 and the run finished "Done" with every score missing; with no
+    kimi (the judge then) answered 503 for 8+ hours on 2026-12-06 and the run finished "Done" with every score missing; with no
     working judge this raises, so the job fails visibly and can be rerun."""
     for candidate in dict.fromkeys((model, FALLBACK_JUDGE)):
         try:

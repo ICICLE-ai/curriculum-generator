@@ -8,9 +8,9 @@ export const DEFAULT_LLM_MODELS: LlmModels = {
   planner: 'deepseek-v4-flash',
   coder: 'glm-5',
   arbiter: 'deepseek-v4-flash',
-  slides: 'qwen3-small',
+  slides: 'deepseek-v4-flash',
   slide_reviewer: 'gemma',
-  judge: 'kimi',
+  judge: 'minimax',
 };
 
 export interface ConfigFormData {

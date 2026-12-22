@@ -224,7 +224,7 @@ def run_pipeline(config_path, phase="all", from_run=None, weeks="failed", from_b
         if not (from_run and revision_plan):
             raise ValueError("--phase 3 needs --from-run and --revision-plan")
         from digitalagedu.core.eval.revision_types import RevisionPlan
-        plan = RevisionPlan.model_validate_json(revision_plan)  # a bad plan fails now, not after staging
+        plan = RevisionPlan.parse(revision_plan)  # a bad plan fails now, not after staging
         _check_refresh_token()
         stage_phase2_rerun(from_run, output_dir, config_path, "failed", timing_phase="phase3")  # keeps only the finished weeks
     elif from_run:
@@ -584,7 +584,7 @@ if __name__ == "__main__":
                         help="Content Bank mode: existing Phase 1 job or output directory to reuse with a new YAML (bypasses config lock)")
     parser.add_argument("--weeks", choices=["failed", "all"], default="failed",
                         help="With --from-run: regenerate only failed/unfinished weeks (default) or all weeks")
-    parser.add_argument("--revision-plan", default=None, help="Phase 3: the RevisionPlan JSON (REVISION_PLAN)")
+    parser.add_argument("--revision-plan", default=None, help="Phase 3: the RevisionPlan, as JSON or base64 JSON (REVISION_PLAN)")
     args = parser.parse_args()
     run_pipeline(args.config_path, phase=args.phase, from_run=args.from_run, weeks=args.weeks, from_bank=args.from_bank,
                  revision_plan=args.revision_plan)

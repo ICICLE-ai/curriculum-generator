@@ -128,7 +128,7 @@ fi
 
 # ==============================================================================
 # Phase 3 revision (the web app's educator-guided revision): CPU queue, no Phase 1. REVISE_FROM_DIR is the parent
-# job's directory (copied, never written to); REVISION_PLAN is the plan JSON, no secrets
+# job's directory (copied, never written to); REVISION_PLAN is the plan as base64 JSON, no secrets
 # ==============================================================================
 if [ -n "${REVISE_FROM_DIR// /}" ]; then
     echo "=================================================="

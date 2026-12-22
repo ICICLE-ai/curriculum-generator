@@ -515,7 +515,7 @@
           "type": "string"
         },
         "judge": {
-          "default": "kimi",
+          "default": "minimax",
           "title": "Judge",
           "type": "string"
         }

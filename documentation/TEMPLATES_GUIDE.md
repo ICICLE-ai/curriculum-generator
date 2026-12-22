@@ -118,7 +118,7 @@ After the weeks are built, a separate job reviews every finished week. It only r
 - **Step-by-step check:** the starter code is filled in from the solution one function at a time, to confirm the tests unlock gradually as a student works.
 - **Simulated learner:** a quiz written from the objectives is taken before and after reading the slides; a higher second score means the slides taught what the week set out to teach.
 
-The judge is `kimi` by default. If it is not answering when the review starts, `gemma` is used instead and the log says so. Scores from the two are not directly comparable, and `gemma` tends to score more kindly because it also reviewed the slides while they were built.
+The judge is `minimax` by default. If it is not answering when the review starts, `qwen` is used instead and the log says so. Scores from the two are not directly comparable. Neither wrote any part of the lesson; if you change the slides model to `qwen3-small`, `qwen` would be judging slides from its own model family.
 
 The results come back as plain-English findings (`findings.json`), which the **Assistant** shows you. For each finding you can accept, edit or dismiss it; accepted findings can be sent as a revision, which runs as a new job and never changes the original run.
 

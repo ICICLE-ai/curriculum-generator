@@ -1,6 +1,7 @@
 """Shared contracts of educator-guided revision (dev/plans/module_revision_plan.md): the findings the evaluation
 writes for the web app, and the revision plan the web app sends back to a Phase 3 job. Mirrored in TypeScript in
 frontend/src/utils/assistant/revision.ts; change both together."""
+import base64
 from typing import List, Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -37,9 +38,15 @@ class RevisionWeek(BaseModel):
 
 
 class RevisionPlan(BaseModel):
-    """The REVISION_PLAN env var of a Phase 3 job (JSON). Checks that each week exists and is finished happen at job
+    """The REVISION_PLAN env var of a Phase 3 job (base64 JSON). Checks that each week exists and is finished happen at job
     start (digitalagedu/core/llm/revise.py); the schema only bounds the shape."""
     weeks: List[RevisionWeek] = Field(min_length=1)
+
+    @classmethod
+    def parse(cls, text: str) -> "RevisionPlan":
+        """Reads base64 JSON (jobs: Singularity's --env flag is parsed as CSV, so raw JSON quotes break it) or plain JSON."""
+        text = text.strip()
+        return cls.model_validate_json(text if text.startswith("{") else base64.b64decode(text, validate=True))
 
     @model_validator(mode="after")
     def _clean(self) -> "RevisionPlan":

@@ -1,6 +1,7 @@
 """Job requests built by scripts/submit_phase2_rerun.py (no network)."""
 import json
 
+from digitalagedu.core.eval.revision_types import RevisionPlan
 from scripts.submit_phase2_rerun import job_payload
 
 PARENT = {
@@ -57,3 +58,13 @@ def test_allocation_override_replaces_the_parents_account():
     assert [o for o in opts if o["name"] == "resource-allocation"] == [{"name": "resource-allocation", "arg": "-A ohs120"}]
     default = job_payload(PARENT, "/root", "vlm_test", "failed", "", "tok")["parameterSet"]["schedulerOptions"]
     assert {"name": "resource-allocation", "arg": "-A uot260"} in default
+
+
+def test_revision_plan_survives_singularitys_csv_env_flag():
+    plan = json.dumps({"weeks": [{"week": 3, "module_id": "m", "targets": ["slides"],
+                                  "requests": ['Say "leaf", not \u201cfoliage\u201d; keep it, please']}]}, ensure_ascii=False)
+    p = job_payload(PARENT, "/root", "revise", "failed", "", "tok", revision_plan=plan)
+    value = env(p)["REVISION_PLAN"]
+    assert not set(value) & set('",\n ')
+    assert RevisionPlan.parse(value) == RevisionPlan.parse(plan) == RevisionPlan.model_validate_json(plan)
+    assert p["notes"]["weeks"] == ["Week_03/m"]

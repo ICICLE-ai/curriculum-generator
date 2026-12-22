@@ -47,9 +47,11 @@ class LLMModels(BaseModel):
     # older qwen3-small wrote buggy chart code and ignored length limits, so if decks get worse, revert to
     # "deepseek-v4-flash" (Dec 5 benchmark: deck 40-50 min/week)
     slides: str = "deepseek-v4-flash"
-    # Pedagogy-eval pilot judge, quiz writer and simulated learner: a third family (neither glm-5 nor deepseek, whose
-    # work it scores) that accepts images. shortcut: unverified that NRP serves "kimi" with images; check on HPC first
-    judge: str = "kimi"
+    # Pedagogy-eval judge, quiz writer and simulated learner: a third family (neither glm-5 nor deepseek, whose work it
+    # scores) that accepts images. minimax since 2026-12-20: NRP dropped kimi (gateway 404), and minimax is the strongest
+    # remaining vision model outside both families; it also returns logprobs (for G-Eval scoring). Fallback: qwen
+    # (eval/run.py FALLBACK_JUDGE)
+    judge: str = "minimax"
 
 
 class ExecutionModel(BaseModel):

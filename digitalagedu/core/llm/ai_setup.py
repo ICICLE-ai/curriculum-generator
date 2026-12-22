@@ -37,6 +37,10 @@ MODEL_OPTIONS = {
     "deepseek-v4-flash": {"reasoning_effort": "low"},  # accepts low/high/xhigh/max or 1-100, not "medium" (400)
     "glm-5": {"reasoning_effort": "low"},
     "qwen3-small": {"enable_thinking": False},
+    # Judge and its fallback: NRP defaults are max (minimax) and xhigh (qwen); medium kept their ratings on a test
+    # prompt at 5-16 s, where qwen's default took 93 s (2026-12-20)
+    "minimax": {"reasoning_effort": "medium"},
+    "qwen": {"reasoning_effort": "medium"},
 }
 # One salt per run keeps NRP's prefix cache private to us while still shared across this run's calls
 _RUN_SALT = uuid.uuid4().hex
@@ -143,7 +147,7 @@ def llm_api_key(base_url: str) -> Union[str, Callable[[], str]]:
 
 def image_url(png_path: str) -> str:
     """Base64 data URL for an image content part ({"type": "image_url", "image_url": {"url": ...}}); NRP accepts
-    these on vision models (deepseek-v4-flash, qwen3, gemma, kimi, minimax), not on glm-5."""
+    these on vision models (deepseek-v4-flash, qwen, qwen3-small, gemma, minimax), not on glm-5."""
     with open(png_path, "rb") as f:
         return "data:image/png;base64," + base64.b64encode(f.read()).decode()
 

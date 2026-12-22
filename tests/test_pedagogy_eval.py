@@ -178,11 +178,11 @@ def test_working_judge_falls_back_then_raises(monkeypatch):
             raise RuntimeError("Error code: 503")
     monkeypatch.setattr(run, "structured", fake_structured)
     logs = []
-    up.update({"kimi", run.FALLBACK_JUDGE})
-    assert REAL_WORKING_JUDGE(None, "kimi", logs.append) == "kimi" and not logs
-    up.discard("kimi")
-    assert REAL_WORKING_JUDGE(None, "kimi", logs.append) == run.FALLBACK_JUDGE
-    assert any("instead of kimi" in m for m in logs)
+    up.update({"minimax", run.FALLBACK_JUDGE})
+    assert REAL_WORKING_JUDGE(None, "minimax", logs.append) == "minimax" and not logs
+    up.discard("minimax")
+    assert REAL_WORKING_JUDGE(None, "minimax", logs.append) == run.FALLBACK_JUDGE
+    assert any("instead of minimax" in m for m in logs)
     up.clear()
     with pytest.raises(RuntimeError, match="No judge model answers"):
-        REAL_WORKING_JUDGE(None, "kimi", logs.append)
+        REAL_WORKING_JUDGE(None, "minimax", logs.append)
