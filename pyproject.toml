@@ -52,3 +52,4 @@ digitalagedu = "digitalagedu.cli:app"
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+addopts = "-p no:deepeval"  # its pytest plugin loads before our opt-out from its usage tracking

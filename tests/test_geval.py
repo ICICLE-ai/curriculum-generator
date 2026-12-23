@@ -1,5 +1,4 @@
-"""G-Eval scoring: reading the weighted score from logprobs, the shared prompt prefix, steps, and damage twins (no LLM)."""
-import json
+"""G-Eval scoring through DeepEval: weighted 1-5 scores, what the judge is sent, steps, and damage twins (no LLM)."""
 import math
 from types import SimpleNamespace as NS
 
@@ -15,54 +14,22 @@ BUNDLE = WeekBundle("leaf", 1, "d", "overview", "code", "tests", "deck", ["o1"])
 
 
 def tok(token, **top):
-    """A logprobs entry; `top` maps a digit (as d4=0.6) or word to its probability."""
+    """A logprobs entry; `top` maps a digit (as d4=0.6) to its probability."""
     top = top or {token: 1.0}
     return NS(token=token, top_logprobs=[NS(token=k.lstrip("d"), logprob=math.log(p)) for k, p in top.items()])
 
 
-def test_weighted_score_averages_over_the_digits_and_reports_the_likeliest():
-    s = geval.weighted_score("Fine.\nSCORE: 4", [tok("Fine"), tok(".\nSC"), tok("ORE"), tok(":"), tok(" "), tok("4", d4=0.6, d3=0.3)])
-    assert s["score"] == 4 and s["reliable"]
-    assert s["weighted"] == pytest.approx((4 * 0.6 + 3 * 0.3) / 0.9) and s["digit_mass"] == pytest.approx(0.9)
-
-
-def test_spaced_and_plain_digit_tokens_are_one_score_and_other_tokens_are_left_out():
-    four = NS(token=" 4", top_logprobs=[NS(token=t, logprob=math.log(p))
-                                        for t, p in ((" 4", 0.4), ("4", 0.2), ("5", 0.2), ("good", 0.2))])
-    s = geval.weighted_score("SCORE: 4", [tok("SCORE:"), four])
-    assert s["weighted"] == pytest.approx((4 * 0.6 + 5 * 0.2) / 0.8)
-
-
-def test_digits_and_markers_in_the_reasoning_are_ignored():
-    tokens = [tok("SCORE:"), tok(" 1"), tok(" maybe"), tok(" 2"), tok("\nSCORE:"), tok(" 5")]
-    assert geval.weighted_score("SCORE: 5", tokens)["score"] == 5
-
-
-def test_low_digit_mass_or_no_logprobs_is_unreliable():
-    assert geval.weighted_score("SCORE: 3", [tok("SCORE:"), tok("3", d3=0.3)])["reliable"] is False
-    assert geval.weighted_score("SCORE: **3**", None) == {"score": 3, "weighted": 3.0, "digit_mass": 0.0, "reliable": False}
-
-
-def test_a_reply_without_a_score_raises_even_if_its_reasoning_had_one():
-    for text in ("", "no score here", "SCORE: 9"):
-        with pytest.raises(ValueError):
-            geval.weighted_score(text, [tok("SCORE:"), tok(" 4")])
-
-
-def test_every_dimension_shares_the_same_prefix():
-    built = [geval.messages("the week", [], d, ["a step"]) for d in RUBRIC]
-    assert len({json.dumps([m[0], m[1]["content"][:-1]]) for m in built}) == 1
-    assert len({m[1]["content"][-1]["text"] for m in built}) == len(RUBRIC)
-
-
-def _client(fail=()):
-    """The OpenAI client under instructor; dimensions named in `fail` error."""
+def _client(fail=(), tokens=None, seen=None):
+    """The OpenAI client under instructor, answering 4 with 50% on 3; dimensions whose question is in `fail` error."""
     def create(messages, logprobs, top_logprobs, **kwargs):
         assert logprobs and top_logprobs == 5
-        if any(f"- {d}:" in messages[1]["content"][-1]["text"] for d in fail):
+        text = "".join(p.get("text", "") for p in messages[0]["content"])
+        if seen is not None:
+            seen.append(messages[0]["content"])
+        if any(d["question"] in text for d in RUBRIC if d["id"] in fail):
             raise RuntimeError("503")
-        return NS(choices=[NS(message=NS(content="Slide 2 is vague.\nSCORE: 4"),
-                              logprobs=NS(content=[tok("SCORE:"), tok(" 4", d4=0.5, d3=0.5)]))])
+        entries = [tok("3"), tok(' "score'), tok('":'), tok(" "), tok("4", d4=0.5, d3=0.5), tok("}")] if tokens is None else tokens
+        return NS(choices=[NS(message=NS(content='{"reason": "Slide 3 is vague.", "score": 4}'), logprobs=NS(content=entries))])
     return NS(client=NS(chat=NS(completions=NS(create=create))))
 
 
@@ -74,15 +41,53 @@ def steps_file(tmp_path, monkeypatch):
     return path
 
 
+def _score(client, pngs=()):
+    return geval.score_week(client, "minimax", BUNDLE, list(pngs), ["s"], "facts", "Grade 10", RUBRIC)
+
+
 def test_one_failed_dimension_is_missing_and_the_rest_reach_the_csv(steps_file):
-    j = geval.score_week(_client(fail=["level_fit"]), "minimax", BUNDLE, [], ["s"], "facts", "Grade 10", RUBRIC)
+    j = _score(_client(fail=["level_fit"]))
     assert j["missing_dimensions"] == ["level_fit"] and "503" in j["errors"]["level_fit"]
-    assert j["scores"]["technical_accuracy"]["evidence"] == "Slide 2 is vague."
+    s = j["scores"]["technical_accuracy"]
+    assert (s["evidence"], s["score"], s["reliable"]) == ("Slide 3 is vague.", 4, True)
+    assert s["weighted"] == pytest.approx(3.5) and s["digit_mass"] == pytest.approx(1.0)  # still on the raters' 1-5 scale
     rows = {r["metric"]: r["value"] for r in run._csv_rows({"week": 1, "module_id": "leaf", "judge": [j]})}
-    assert rows["rubric_w.technical_accuracy"] == pytest.approx(3.5) and "rubric.technical_accuracy" in rows
-    assert "rubric_w.level_fit" not in rows
+    assert rows["rubric_w.technical_accuracy"] == pytest.approx(3.5) and rows["rubric.technical_accuracy"] == 4
+    assert "rubric_w.level_fit" not in rows and j["engine"].startswith("deepeval 4")
     with pytest.raises(RuntimeError, match="every dimension failed"):
-        geval.score_week(_client(fail=[d["id"] for d in RUBRIC]), "m", BUNDLE, [], ["s"], "f", "l", RUBRIC)
+        _score(_client(fail=[d["id"] for d in RUBRIC]))
+
+
+def test_low_digit_mass_or_no_probabilities_is_marked_unreliable(steps_file):
+    low = _score(_client(tokens=[tok("4", d4=0.3)]))["scores"]["level_fit"]
+    assert low["reliable"] is False and low["score"] == 4
+    none = _score(_client(tokens=[]))["scores"]["level_fit"]
+    assert (none["reliable"], none["score"], none["weighted"], none["digit_mass"]) == (False, 4, 4.0, 0.0)
+
+
+def test_the_score_is_read_from_its_field_not_from_digits_in_the_reason():
+    reply = NS(choices=[NS(message=NS(content='{"score": 2, "reason": "Slide 5 is wrong."}'),
+                           logprobs=NS(content=[tok("2", d2=0.8, d3=0.2), tok("5")]))])
+    judge = geval._judge(NS(client=NS(chat=NS(completions=NS(create=lambda **k: reply)))), "minimax")
+    judge.generate_raw_response("prompt")
+    assert judge.score == 2 and geval._digit_mass(judge.token) == pytest.approx(1.0) and judge.token.token == "2"
+
+
+def test_the_judge_gets_our_checklist_anchors_week_and_slide_images(steps_file, tmp_path):
+    from PIL import Image
+    png, seen = tmp_path / "s1.png", []
+    Image.new("RGB", (4, 4)).save(png)
+    _score(_client(seen=seen), [str(png)])
+    assert len(seen) == len(RUBRIC)
+    text = "".join(p.get("text", "") for p in seen[0])
+    for wanted in (RUBRIC[0]["question"], RUBRIC[0]["anchors"][3], "Look.", "WEEK 1: leaf", "Grade 10", "between 1 and 5"):
+        assert wanted in text
+    assert [p["image_url"]["url"][:22] for p in seen[0] if p["type"] == "image_url"] == ["data:image/png;base64,"]
+
+
+def test_deepeval_sends_no_usage_data():
+    from deepeval.config.settings import get_settings
+    assert get_settings().DEEPEVAL_TELEMETRY_OPT_OUT is True
 
 
 def test_missing_steps_stop_the_run_before_any_scoring(tmp_path):
