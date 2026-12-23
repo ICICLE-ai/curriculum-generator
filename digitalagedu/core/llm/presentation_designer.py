@@ -217,7 +217,7 @@ class PresentationDesigner:
                               {"role": "user", "content": repair_request(tree, findings, review)}],
                     **llm_kwargs(self.model_name))
                 patched = apply_patch(tree, patch, type(tree))
-                placed = layout(patched, self._registry)
+                placed = layout(patched, self._registry, solution_code=solution_code)
                 if placed.problems:
                     raise ValueError("; ".join(f"{p.node_id}: {p.reason}" for p in placed.problems))
             except Exception as err:  # a rejected patch costs the round, never the slide
@@ -234,7 +234,7 @@ class PresentationDesigner:
         best = keep_best(versions)
         # Hash-bound gate: a kept render whose review failed is reviewed once more before it ships
         if best["shot"] and needs_review(best["shot"], records):
-            render(scratch.prs, layout(best["tree"], self._registry), best["tree"], self._registry, solution_code)
+            render(scratch.prs, layout(best["tree"], self._registry, solution_code=solution_code), best["tree"], self._registry, solution_code)
             self._review_composed(scratch, label, spec, best["tree"], records, trace)
         if best["findings"]:
             logger.warning(f"{label}: kept with {len(best['findings'])} hard findings after {MAX_PATCH_ROUNDS} patch "
@@ -268,7 +268,7 @@ class PresentationDesigner:
         return review, shot
 
     def _replay_tree(self, prs: Presentation, tree, solution_code: str) -> None:
-        render(prs, layout(tree, self._registry), tree, self._registry, solution_code)
+        render(prs, layout(tree, self._registry, solution_code=solution_code), tree, self._registry, solution_code)
 
     def generate_presentation_deck(
         self,

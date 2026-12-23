@@ -18,12 +18,14 @@ aspect ratio the picture keeps is the one the layout chose.
 
 import math
 import os
+import textwrap
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from PIL import Image
 
+from digitalagedu.core.llm.slides.diagrams import CAPTION_H, MIN_H, draw
 from digitalagedu.core.llm.slides.measure import fits, text_height_in, wrap
 
 if TYPE_CHECKING:
@@ -52,10 +54,11 @@ _MIN_IMAGE_LONG_IN = 1.5
 _TITLE_MIN_PT = 20.0
 _TITLE_MAX_LINES = 2
 _CODE_PT = 12.0
+_CODE_CHAR_IN = 0.6 * _CODE_PT / 72  # a monospace character is at most 0.6 em wide
 _HINT = "shorten it, give it more weight, or move it to another slide"
 
 _LEAF_KINDS = frozenset(
-    {"text", "bullets", "callout", "image", "compare", "metric", "code"}
+    {"text", "bullets", "callout", "image", "compare", "metric", "code", "diagram"}
 )
 _TEXT_KINDS = frozenset({"text", "bullets", "callout"})
 _CONTAINER_KINDS = frozenset({"row", "column", "stack", "grid", "overlay"})
@@ -236,7 +239,8 @@ def _path_of(value: Any) -> Optional[str]:
 class _Engine:
     """Allocates boxes top-down, then sizes text inside the boxes given."""
 
-    def __init__(self, registry: Any, theme: Theme) -> None:
+    def __init__(self, registry: Any, theme: Theme, solution_code: str = "") -> None:
+        self._solution_code = solution_code
         self._registry = registry
         self._theme = theme
         self._order: List[str] = []
@@ -453,7 +457,10 @@ class _Engine:
             )
 
         if kind == "code":
-            return 2 * pad + text_height_in(self._code_line_count(node), _CODE_PT)
+            return 2 * pad + text_height_in(self._code_line_count(node, max(width - 2 * pad, 0.0)), _CODE_PT)
+
+        if kind == "diagram":
+            return max(MIN_H + CAPTION_H, min(width * 0.45, 4.0))
 
         if kind == "row":
             widths = self._split(width, [_weight(c) for c in children], theme.gap_in)
@@ -504,8 +511,12 @@ class _Engine:
             columns = 1
         return columns
 
-    @staticmethod
-    def _code_line_count(node: Any) -> int:
+    def _code_line_count(self, node: Any, width: float) -> int:
+        """Display rows of the leaf's code in `width` inches, wrapped lines included; its line count without the code."""
+        lines = code_lines(node, self._solution_code)
+        if lines and width > 0:
+            per_row = max(int(width / _CODE_CHAR_IN), 1)
+            return sum(max(math.ceil(len(line) / per_row), 1) for line in lines)
         try:
             start = int(_field(node, "start_line", 1))
             end = int(_field(node, "end_line", start))
@@ -857,10 +868,7 @@ class _Engine:
             return box, float(theme.metric_value_pt), lines, problems
 
         if kind == "code":
-            line_count = self._code_line_count(node)
-            # shortcut: the engine sees only the line range, not the excerpt
-            # text, so code fit is decided on line count at the code size;
-            # width fit is the renderer's, with the verified excerpt in hand.
+            line_count = self._code_line_count(node, inner_w)
             small = self._box_too_small(node_id, w, h)
             if small is not None:
                 problems.append(small)
@@ -878,6 +886,10 @@ class _Engine:
                         )
                     )
             return box, _CODE_PT, (), problems
+
+        if kind == "diagram":
+            drawing, _ = draw(_field(node, "diagram"), _field(node, "spec"), w, h, self._registry)
+            return box, None, (), [Infeasible(node_id, f"{node_id}: {p}") for p in drawing.problems]
 
         # Unknown leaf kinds: measure any words they carry like body text, and
         # otherwise place the box with a reason instead of guessing a layout.
@@ -1010,18 +1022,25 @@ class _Engine:
         return Layout(placed=tuple(placed_list), problems=tuple(problems))
 
 
+def code_lines(node: Any, solution_code: str) -> List[str]:
+    """The solution lines a code leaf shows, without the indentation they share."""
+    lines = str(solution_code or "").splitlines()[int(_field(node, "start_line", 1)) - 1:int(_field(node, "end_line", 1))]
+    return textwrap.dedent("\n".join(lines)).splitlines()
+
+
 def _emu(inches: float) -> int:
     """Rounds a length in inches to whole EMU, so layouts are exact integers."""
     return int(round(float(inches) * _EMU_PER_INCH))
 
 
 def layout(
-    tree: "SlideTree", registry: "ArtifactRegistry", theme: Theme = Theme()
+    tree: "SlideTree", registry: "ArtifactRegistry", theme: Theme = Theme(), solution_code: str = ""
 ) -> Layout:
     """Lays out one slide tree inside the safe area, or explains why not.
 
     The header band holds the title; the body band holds the tree. Every node
     gets a placed box even when problems are reported, so a caller can still
-    inspect where a failing node would have gone.
+    inspect where a failing node would have gone. `solution_code` lets code leaves
+    be measured with their wrapped lines.
     """
-    return _Engine(registry, theme).run(tree)
+    return _Engine(registry, theme, solution_code).run(tree)

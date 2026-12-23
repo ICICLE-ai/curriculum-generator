@@ -13,11 +13,11 @@ def _lesson_plan(**overrides):
     """A valid 10-slide lesson plan: goal, overview, 2 methods x 2 slides, why, 3 application slides."""
     from digitalagedu.core.llm.presentation_prompts import ConceptVisualSpec, EvidenceItem, LessonPlan, LessonSlide
 
-    def slide(section, title, method=None, code_function=None, evidence=True):
+    def slide(section, title, method=None, code_function=None, evidence=True, visual="run_image"):
         return LessonSlide(
             section=section, method=method, title=title, teaching_point=f"{title} matters.", explanation=f"{title}, in plain words.",
             on_slide_text=[f"{title}: the key idea", "One short supporting line"],
-            visual=ConceptVisualSpec(category="custom_matplotlib", visual_idea="diagram", suggested_recipe_query="diagram"),
+            visual=ConceptVisualSpec(kind=visual, visual_idea="photo, then mask"),
             evidence=[EvidenceItem(label="Accuracy", value="94.5%", context="this run")] if evidence else [],
             code_function=code_function, speaker_notes=f"Notes for {title}.",
         )
@@ -28,11 +28,11 @@ def _lesson_plan(**overrides):
         methods=["Channel normalization", "IoU scoring"],
         slides=[
             slide("goal", "Leaves, lesions and what we must mark"),
-            slide("overview", "Two steps: normalize, then score", evidence=False),
+            slide("overview", "Two steps: normalize, then score", evidence=False, visual="flow"),
             slide("method", "What channel normalization is", "Channel normalization", evidence=False),
-            slide("method", "How normalization rescales pixels", "Channel normalization", evidence=False),
+            slide("method", "How normalization rescales pixels", "Channel normalization", evidence=False, visual="before_after"),
             slide("method", "What IoU measures", "IoU scoring", evidence=False),
-            slide("method", "How IoU is computed", "IoU scoring", evidence=False),
+            slide("method", "How IoU is computed", "IoU scoring", evidence=False, visual="venn"),
             slide("why", "Raw pixels mislead across lighting", evidence=False),
             slide("application", "Normalized leaves from this run"),
             slide("application", "This run's IoU results"),
@@ -82,7 +82,7 @@ def test_lesson_plan_enforces_the_teaching_flow():
         _lesson_plan(slides=slides[:2] + [slides[2].model_copy(update={"method": "Random forests"})] + slides[3:])
 
     # Every logged unknown-method rejection had a full list of 4 and a 5th method to teach (e.g. a baseline)
-    extra = [slides[0].model_copy(update={"section": "method", "method": m, "title": t, "evidence": []})
+    extra = [slides[0].model_copy(update={"section": "method", "method": m, "title": t, "evidence": [], "visual": slides[3].visual})
              for m, t in [("Random forest baseline", "What a random forest is"), ("Random forest baseline", "How the forest votes")]]
     five = _lesson_plan(methods=["Channel normalization", "IoU scoring", "Edge maps", "Colour moments", "Random forest baseline"],
                         slides=slides[:6] + [s.model_copy(update={"method": m}) for s, m in
@@ -110,15 +110,31 @@ def test_planner_rejects_names_as_evidence_values():
     assert EvidenceItem(label="Images", value="13 images", context="Apple___scab").value == "13 images"
 
 
-def test_code_excerpt_fits_the_slide_code_box_after_wrapping():
-    from digitalagedu.core.llm.presentation_prompts import solution_excerpt
-    long_line = "    plt.imshow(segmented, cmap='gray', alpha=0.3, interpolation='nearest', origin='upper')\n"  # wraps to 2 rows
-    code = "def compare(original, segmented):\n" + long_line * 6 + "    return None\n"
-    name, excerpt = solution_excerpt(code, "compare")
-    rows = sum(max(1, -(-len(l) // 64)) for l in excerpt.splitlines())
-    assert name == "compare" and rows <= 8 and excerpt.endswith("    ...")
-    short = "def f(x):\n    return x\n"
-    assert solution_excerpt(short, "f") == ("f", short.strip())
+def test_lesson_plan_enforces_diagrams():
+    import pytest
+    from pydantic import ValidationError
+    slides = _lesson_plan().slides
+
+    def with_kinds(kinds):  # {slide index: visual kind}
+        return [s.model_copy(update={"visual": s.visual.model_copy(update={"kind": kinds[i]})}) if i in kinds else s
+                for i, s in enumerate(slides)]
+    with pytest.raises(ValidationError, match="overview slides need a diagram"):
+        _lesson_plan(slides=with_kinds({1: "run_image"}))
+    with pytest.raises(ValidationError, match=r"at least one slide whose `visual.kind` is a diagram: \['IoU scoring'\]"):
+        _lesson_plan(slides=with_kinds({5: "run_image"}))
+    with pytest.raises(ValidationError, match="only 'why' slides may use visual kind 'none'"):
+        _lesson_plan(slides=with_kinds({0: "none"}))
+    with pytest.raises(ValidationError, match="use at least 3 different types"):
+        _lesson_plan(slides=with_kinds({i: "flow" for i in (1, 2, 3, 4, 5)}))
+    _lesson_plan(slides=with_kinds({6: "none"}))
+
+
+def test_code_function_is_found_even_misspelled():
+    from digitalagedu.core.llm.presentation_prompts import find_symbol
+    code = "import os\n\ndef compute_iou(a, b):\n    return a / b\n"
+    node = find_symbol(code, "compute_iuo")
+    assert (node.name, node.lineno, node.end_lineno) == ("compute_iou", 3, 4)
+    assert find_symbol(code, "train_loop") is None and find_symbol("def broken(:", "broken") is None
 
 
 def test_planner_keeps_long_text_whole():

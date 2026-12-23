@@ -128,9 +128,11 @@ def node_listing(tree: Any, registry: Any) -> str:
             detail = node.key
         elif getattr(node, "row", None):
             detail = f"{node.row}: {', '.join(node.show)}"
+        elif kind == "diagram":
+            detail = f"{node.diagram}: {node.spec.model_dump_json(exclude_none=True)}"
         else:
             detail = ""
-        lines.append(f"{node.id}: {kind}" + (f" — {detail[:60]}" if detail else ""))
+        lines.append(f"{node.id}: {kind}" + (f" — {detail[:300 if kind == 'diagram' else 60]}" if detail else ""))
         for child in getattr(node, "children", None) or []:
             visit(child)
 

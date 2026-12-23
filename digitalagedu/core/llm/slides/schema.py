@@ -10,6 +10,7 @@ Length limits live in validators, never in the JSON schema sent to the
 model, because strict decoders cut text at a stated maximum mid-word.
 """
 
+import json
 import math
 import re
 from typing import (
@@ -26,8 +27,9 @@ from typing import (
     Union,
 )
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, create_model, field_validator, model_validator
 
+from digitalagedu.core.llm.slides.diagrams import ARTIFACT_TYPES, CATALOGUE, unplanned_numbers
 from digitalagedu.core.llm.slides.registry import ArtifactRegistry
 
 if TYPE_CHECKING:
@@ -41,7 +43,7 @@ __all__ = ["build_slide_model", "SlideTree", "slide_prompt", "SLIDE_COMPOSER_SYS
 
 _SHOW_KINDS = ("segmented", "mask", "gradcam", "attention", "photo")
 _CONTENT_KINDS = frozenset(
-    {"text", "bullets", "callout", "image", "compare", "metric", "code"}
+    {"text", "bullets", "callout", "image", "compare", "metric", "code", "diagram"}
 )
 # Mask and heat-map views describe one results row, so pairing two of them
 # from different rows would invite a comparison the rows do not support.
@@ -76,6 +78,7 @@ _COMPARE_MAX_SHOW = 3
 _CODE_MIN_LINE = 1
 _CODE_MAX_LINES = 18
 _MAX_LEAVES = 8
+_MAX_BESIDE_DIAGRAM = 2  # other leaves on a diagram slide: the diagram does the explaining
 
 
 def _check_prose(
@@ -384,12 +387,17 @@ def build_slide_model(
     row_ids: List[str],
     metric_keys: List[str],
     allow_code: bool,
+    diagram: Optional[str] = None,
+    plan_text: str = "",
+    code_range: Optional[Tuple[int, int]] = None,
 ) -> Type["SlideTree"]:
     """Builds the SlideTree model for one slide, with this slide's enums.
 
     Artifact, row and metric ids differ per week, so the Literal enums are
     built here rather than declared once. Callers pass at most 24 artifact
     ids and 12 row ids so the schema stays small enough for the model.
+    `diagram` adds one diagram type (a CATALOGUE key) whose numbers must appear in `plan_text`; `code_range` limits
+    code leaves to those lines of the solution.
     Depth is three explicit levels (Level1 containers, then Level2
     containers or leaves, then leaves) instead of a recursive model.
     """
@@ -398,7 +406,7 @@ def build_slide_model(
     metric_values = tuple(dict.fromkeys(metric_keys))
     code_allowed = bool(allow_code)
 
-    cache_key = (artifact_values, row_values, metric_values, code_allowed)
+    cache_key = (artifact_values, row_values, metric_values, code_allowed, diagram, plan_text, code_range)
     cached = _MODEL_CACHE.get(cache_key)
     if cached is not None:
         return cached
@@ -522,10 +530,38 @@ def build_slide_model(
                     f"code excerpt must be at most {_CODE_MAX_LINES} lines; "
                     f"narrow the range from {self.start_line} to {self.end_line}"
                 )
+            if code_range and not code_range[0] <= self.start_line <= self.end_line <= code_range[1]:
+                raise ValueError(
+                    f"code lines must be within {code_range[0]} to {code_range[1]}, the function this slide shows"
+                )
             return self
 
     content_models: List[Type[_Node]] = [TextCalloutNode, BulletsNode]
-    if artifact_values:
+    if diagram:
+        spec_model = CATALOGUE[diagram].spec
+        if diagram in ARTIFACT_TYPES:
+            spec_model = create_model(spec_model.__name__, __base__=spec_model, artifact=(artifact_literal, ...))
+
+        class DiagramNode(_Node):
+            """The planned diagram: labels only, laid out and drawn by diagrams.py."""
+
+            kind: Literal["diagram"] = "diagram"
+            spec: spec_model
+
+            @model_validator(mode="after")
+            def _check_numbers(self) -> Self:
+                unknown = unplanned_numbers(diagram, self.spec, plan_text)
+                if unknown:
+                    raise ValueError(f"the diagram uses numbers that are not in this slide's plan: {unknown}; "
+                                     "use only numbers the plan gives, or describe them in words")
+                return self
+
+            @property
+            def diagram(self) -> str:
+                return diagram
+
+        content_models.append(DiagramNode)
+    if artifact_values and diagram not in ARTIFACT_TYPES:  # there the photo belongs inside the diagram
         content_models.append(ImageNode)
     if row_values:
         content_models.append(CompareNode)
@@ -656,7 +692,7 @@ def build_slide_model(
         def _check_whole_slide(self) -> Self:
             seen_ids: set = set()
             artifact_uses: List[str] = []
-            counters = {"content": 0, "code": False}
+            counters = {"content": 0, "code": False, "diagram": 0}
 
             def visit(node: Any, parent: Any, index: int) -> None:
                 node_id = getattr(node, "id", None)
@@ -672,6 +708,8 @@ def build_slide_model(
                     counters["content"] += 1
                 if kind == "code":
                     counters["code"] = True
+                if kind == "diagram":
+                    counters["diagram"] += 1
 
                 if kind in {"text", "callout"}:
                     anchor = getattr(node, "anchor", None)
@@ -728,6 +766,12 @@ def build_slide_model(
                 raise ValueError(
                     f"a slide has at most {_MAX_LEAVES} leaves "
                     f"(got {counters['content']}); remove leaves or split the slide"
+                )
+            if counters["diagram"] > 1 or (counters["diagram"] and counters["content"] > 1 + _MAX_BESIDE_DIAGRAM):
+                raise ValueError(
+                    f"a diagram slide has one diagram and at most {_MAX_BESIDE_DIAGRAM} other leaves "
+                    f"(got {counters['diagram']} diagrams, {counters['content'] - counters['diagram']} others); "
+                    "remove text the diagram already shows"
                 )
             if counters["code"] and not code_allowed:
                 raise ValueError(
@@ -790,6 +834,9 @@ LIMITS (validators reject anything outside these):
   or use a metric leaf.
 - write real content in every text field: no empty text, no placeholder
   labels, no lorem text, no TBD and no "...".
+- diagram: offered only when THIS SLIDE names a diagram type. Then the slide has one diagram and at most
+  {_MAX_BESIDE_DIAGRAM} other leaves. Diagram labels may use digits, but only numbers this slide's plan gives.
+- never repeat the same point in two leaves.
 - include only the fields each kind carries; extra fields are rejected.
 - choose images and metrics only from the lists given below, and show
   each artifact at most once."""
@@ -865,7 +912,7 @@ def _evidence_line(item: Any) -> str:
     return f"{head} ({context})" if context else head
 
 
-def _slide_block(plan_slide: "LessonSlide") -> str:
+def _slide_block(plan_slide: "LessonSlide", code_lines: str = "") -> str:
     """Renders the one part of the prompt that depends on this slide.
 
     Keeping every plan field behind this block is what makes the prompt
@@ -875,8 +922,9 @@ def _slide_block(plan_slide: "LessonSlide") -> str:
     lines: List[str] = ["THIS SLIDE:"]
     section = str(_field_value(plan_slide, "section", "") or "").strip()
     lines.append(f"- Section: {section}" if section else "- Section: (unspecified)")
-    if section == "application":
-        lines.append("- Code leaves on this slide: allowed")
+    if code_lines:
+        lines.append("- Code leaves on this slide: allowed, using only these numbered lines (at most "
+                     f"{_CODE_MAX_LINES}; skip the docstring):\n{code_lines}")
     else:
         lines.append("- Code leaves on this slide: not allowed")
 
@@ -906,14 +954,18 @@ def _slide_block(plan_slide: "LessonSlide") -> str:
 
     visual = _field_value(plan_slide, "visual", None)
     if visual is not None:
-        category = str(_field_value(visual, "category", "") or "").strip()
+        kind = str(_field_value(visual, "kind", "") or "").strip()
         idea = str(_field_value(visual, "visual_idea", "") or "").strip()
-        bits = [bit for bit in (category, idea) if bit]
-        if bits:
-            lines.append(f"- Visual: {' — '.join(bits)}")
-        artifact_type = str(_field_value(visual, "artifact_type", "") or "").strip()
-        if artifact_type:
-            lines.append(f"- Visual artifact type: {artifact_type}")
+        if idea:
+            lines.append(f"- Visual: {idea}")
+        if kind in CATALOGUE:
+            entry = CATALOGUE[kind]
+            lines.append(
+                f"- DIAGRAM REQUIRED, type {kind} ({entry.best_for}). Put one diagram leaf on the slide with weight 3 or "
+                "more, in a full-width row or column; it must show this slide's teaching point, with short labels. "
+                "Example of the leaf:\n  "
+                + json.dumps({"kind": "diagram", "id": "main_diagram", "weight": 3, "spec": entry.example}, ensure_ascii=False)
+            )
 
     return "\n".join(lines)
 
@@ -922,6 +974,8 @@ def slide_prompt(
     registry: ArtifactRegistry,
     candidate_ids: List[str],
     plan_slide: "LessonSlide",
+    metric_keys: Optional[List[str]] = None,
+    code_lines: str = "",
 ) -> str:
     """Builds the composer prompt for one slide, stable prefix first.
 
@@ -933,12 +987,13 @@ def slide_prompt(
     because the model must agree its own words with what the renderer
     will print and must never guess a meaning from an id.
 
+    `metric_keys` defaults to every key in the registry; `code_lines` are the numbered lines a code leaf may use.
     Raises KeyError when a candidate id is unknown to the registry.
     """
     lines: List[str] = [
         "CANDIDATE ARTIFACTS (show only these ids; the renderer prints each "
         "caption, so your text must agree with each meaning):"
-    ]
+    ] if candidate_ids else ["CANDIDATE ARTIFACTS: none on this slide."]
     for artifact_id in candidate_ids:
         artifact = registry.get(artifact_id)
         lines.append(
@@ -949,12 +1004,10 @@ def slide_prompt(
     for row, kinds in _row_show_kinds(candidate_ids).items():
         lines.append(f"Row {row} has compare kinds: {', '.join(kinds)}.")
 
-    metric_keys = getattr(registry, "metric_keys", None)
-    if callable(metric_keys):
-        keys = [str(key) for key in metric_keys()]
-        if keys:
-            lines.append(f"Metric keys for metric leaves: {', '.join(keys)}")
+    keys = registry.metric_keys() if metric_keys is None else metric_keys
+    if keys:
+        lines.append(f"Metric keys for metric leaves: {', '.join(str(key) for key in keys)}")
 
     return "\n\n".join(
-        [SLIDE_COMPOSER_SYSTEM, "\n".join(lines), _slide_block(plan_slide)]
+        [SLIDE_COMPOSER_SYSTEM, "\n".join(lines), _slide_block(plan_slide, code_lines)]
     )

@@ -18,12 +18,16 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from PIL import Image
 from pptx.dml.color import RGBColor
-from pptx.enum.shapes import MSO_SHAPE
+from pptx.enum.dml import MSO_LINE
+from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
+from pptx.oxml.ns import qn
 from pptx.util import Inches, Length, Pt
 
 from digitalagedu.core.llm.slide_kit.theme import Theme as _KitTheme
-from digitalagedu.core.llm.slides.engine import Theme as _LayoutTheme
+from digitalagedu.core.llm.ai_setup import llm_kwargs, log_llm
+from digitalagedu.core.llm.slides.diagrams import ARTIFACT_TYPES, CATALOGUE, PAD, draw
+from digitalagedu.core.llm.slides.engine import Theme as _LayoutTheme, code_lines
 from digitalagedu.core.llm.slides.measure import fits
 
 if TYPE_CHECKING:
@@ -538,16 +542,7 @@ def _draw_code(
     shape = _add_textbox(
         slide, x, y, w, h, node_id, (_PAD_IN, _PAD_IN, _PAD_IN, _PAD_IN)
     )
-    try:
-        start = int(_field(node, "start_line", 1) or 1)
-    except (TypeError, ValueError):
-        start = 1
-    try:
-        end = int(_field(node, "end_line", start) or start)
-    except (TypeError, ValueError):
-        end = start
-    all_lines = str(solution_excerpt or "").splitlines()
-    lines = all_lines[max(start - 1, 0) : max(end, 0)]
+    lines = code_lines(node, solution_excerpt)
     size = _field(placed, "font_pt", None) or 12.0
     for index, line in enumerate(lines or [""]):
         _add_paragraph(
@@ -558,6 +553,125 @@ def _draw_code(
             first=index == 0,
             font_name=_CODE_FONT_NAME,
         )
+
+
+_COLOURS = {
+    "card": _KitTheme.CARD_BG, "border": _KitTheme.CARD_BORDER, "text": _KitTheme.TEXT_PRIMARY,
+    "muted": _KitTheme.TEXT_MUTED, "bg": _KitTheme.BG_DARK, "cyan": _KitTheme.ACCENT_CYAN,
+    "indigo": _KitTheme.ACCENT_INDIGO, "emerald": _KitTheme.ACCENT_EMERALD, "coral": _KitTheme.ACCENT_CORAL,
+    "gold": _KitTheme.ACCENT_GOLD,
+}
+_DIAGRAM_SHAPES = {"box": MSO_SHAPE.ROUNDED_RECTANGLE, "rect": MSO_SHAPE.RECTANGLE, "circle": MSO_SHAPE.OVAL}
+_ALIGN = {"centre": PP_ALIGN.CENTER, "left": PP_ALIGN.LEFT}
+
+
+def _colour(name: str) -> RGBColor:
+    if name.startswith("grey"):
+        return RGBColor(*[int(name[4:])] * 3)
+    return _COLOURS[name]
+
+
+def _style_line(line: Any, colour: str, weight_pt: float, arrow: bool = False, dashed: bool = False) -> None:
+    line.color.rgb = _colour(colour)
+    line.width = Pt(weight_pt)
+    if dashed:
+        line.dash_style = MSO_LINE.DASH
+    if arrow:  # python-pptx has no arrowhead setting
+        ln = line._get_or_add_ln()
+        ln.append(ln.makeelement(qn("a:tailEnd"), {"type": "triangle", "w": "med", "len": "med"}))
+
+
+def _draw_diagram(slide: Any, placed: Any, node: Any, registry: Any) -> None:
+    """Draws a diagram's parts as native shapes. Parts are named `<id>#part` or, when they are meant to touch others,
+    `<id>#art`, which is how the checks tell them apart. The first part carries the alt text."""
+    node_id = str(_field(placed, "node_id"))
+    x0, y0, w, h = _placed_box(placed)
+    drawing, alt = draw(_field(node, "diagram"), _field(node, "spec"), w / _EMU_PER_INCH, h / _EMU_PER_INCH, registry)
+    shapes = []
+    for part in drawing.parts:
+        box = (x0 + _emu(part.x), y0 + _emu(part.y), _emu(part.w), _emu(part.h))
+        if part.shape == "path":
+            points = [(x0 + _emu(px), y0 + _emu(py)) for px, py in part.points]
+            builder = slide.shapes.build_freeform(*points[0])
+            builder.add_line_segments(points[1:], close=False)
+            shape = builder.convert_to_shape()
+            shape.fill.background()
+            shape.shadow.inherit = False
+            _style_line(shape.line, part.border, part.weight_pt, part.arrow, part.dashed)
+        elif part.shape == "picture":
+            shape = slide.shapes.add_picture(part.path, *box)
+        elif part.shape == "table":
+            shape = _draw_diagram_table(slide, part, box)
+        else:
+            shape = (slide.shapes.add_textbox(*box) if part.shape == "text"
+                     else slide.shapes.add_shape(_DIAGRAM_SHAPES[part.shape], *box))
+            if part.shape == "box":
+                shape.adjustments[0] = min(0.12 / max(min(part.w, part.h), 0.1), 0.5)  # the same corner on every box
+            if part.shape != "text":
+                shape.shadow.inherit = False
+                if part.fill:
+                    shape.fill.solid()
+                    shape.fill.fore_color.rgb = _colour(part.fill)
+                else:
+                    shape.fill.background()
+                if part.border:
+                    _style_line(shape.line, part.border, max(part.weight_pt, 2))
+                else:
+                    shape.line.fill.background()
+            _fill_frame(shape.text_frame, part.lines, _ALIGN[part.align], part.pad_y)
+        shape.name = f"{node_id}#{'art' if part.art else 'part'}"
+        shapes.append(shape)
+    behind = slide.shapes._spTree.index(shapes[0]._element)
+    for a, b, arrow, colour in drawing.links:
+        # Sites 0-3 of these shapes are top, left, bottom, right; attach the closest pair
+        # (an oval has 8 sites, so its left, bottom and right are 2, 4 and 6)
+        ends = [[(s, x, y) for s, x, y in zip((0, 2, 4, 6) if p.shape == "circle" else (0, 1, 2, 3),
+                                              (p.x + p.w / 2, p.x, p.x + p.w / 2, p.x + p.w),
+                                              (p.y, p.y + p.h / 2, p.y + p.h, p.y + p.h / 2))]
+                for p in (drawing.parts[a], drawing.parts[b])]
+        start, end = min(((p, q) for p in ends[0] for q in ends[1]), key=lambda e: math.hypot(e[0][1] - e[1][1], e[0][2] - e[1][2]))
+        line = slide.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, *(
+            origin + _emu(v) for origin, v in ((x0, start[1]), (y0, start[2]), (x0, end[1]), (y0, end[2]))))
+        for tag, shape, site in (("a:stCxn", shapes[a], start[0]), ("a:endCxn", shapes[b], end[0])):
+            holder = line._element.nvCxnSpPr.cNvCxnSpPr
+            holder.append(holder.makeelement(qn(tag), {"id": str(shape.shape_id), "idx": str(site)}))
+        _style_line(line.line, colour, 2 if arrow else 1, arrow)
+        line.name = f"{node_id}#art"
+        slide.shapes._spTree.insert(behind, line._element)  # behind the shapes it joins
+    _set_alt_text(shapes[0], alt)
+
+
+def _fill_frame(frame: Any, lines: Any, alignment: Any, pad_y_in: float) -> None:
+    frame.auto_size = MSO_AUTO_SIZE.NONE
+    frame.word_wrap = True
+    frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+    frame.margin_left = frame.margin_right = Inches(PAD)
+    frame.margin_top = frame.margin_bottom = Inches(pad_y_in)
+    for index, line in enumerate(lines):
+        _add_paragraph(frame, line.text, line.pt, _colour(line.colour), first=index == 0, bold=line.bold, alignment=alignment)
+
+
+def _draw_diagram_table(slide: Any, part: Any, box: Tuple[int, int, int, int]) -> Any:
+    shape = slide.shapes.add_table(len(part.cells), len(part.cells[0]), *box)
+    table = shape.table
+    style = table._tbl.tblPr.find(qn("a:tableStyleId"))
+    if style is not None:
+        style.text = "{5940675A-B579-460E-94D1-54222C63F5DA}"  # "No Style, Table Grid": thin lines, no banding
+    table.horz_banding = table.first_row = False
+    for column, width in zip(table.columns, part.widths):
+        column.width = _emu(width)
+    pad = PAD if part.align == "left" else 0
+    for row, height, cells in zip(table.rows, part.heights, part.cells):
+        row.height = _emu(height)
+        for cell, (text, fill, colour) in zip(row.cells, cells):
+            cell.fill.solid()
+            cell.fill.fore_color.rgb = _colour(fill)
+            cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+            cell.margin_left = cell.margin_right = Inches(pad)
+            cell.margin_top = cell.margin_bottom = 0
+            _add_paragraph(cell.text_frame, text, part.pt, _colour(colour), first=True, bold=fill != "card" or colour != "text",
+                           alignment=_ALIGN[part.align])
+    return shape
 
 
 def _draw_caption(
@@ -826,6 +940,8 @@ def render(
             _draw_metric(slide, placed, node, registry)
         elif kind == "code":
             _draw_code(slide, placed, node, solution_excerpt)
+        elif kind == "diagram":
+            _draw_diagram(slide, placed, node, registry)
         elif _field(node, "items", None) is not None or _field(node, "text", None):
             _draw_words(slide, placed, node)
 
@@ -863,34 +979,78 @@ def _layout_feedback(problems: Any) -> str:
               "use fewer images in a row, or shorten text.")
 
 
+def _code_span(solution_code: str, name: Optional[str]) -> Optional[Tuple[int, int]]:
+    """First and last line of the function or class a slide shows, matching a misspelled name to the closest one."""
+    from digitalagedu.core.llm.presentation_prompts import find_symbol
+
+    node = find_symbol(solution_code, name) if name else None
+    return (node.lineno, node.end_lineno) if node else None
+
+
+def _has_diagram(tree: Any) -> bool:
+    return any(_field(node, "kind") == "diagram" for node in _nodes_by_id(tree).values())
+
+
 def compose_slide(client: Any, model: str, registry: "ArtifactRegistry", plan_slide: Any, plan: Any,
                   solution_excerpt: str, scratch_prs: Any, trace: Any = None):
+    """_compose_slide with the planned diagram, then without it if that slide could not be built: a hard diagram
+    never costs the slide."""
+    diagram = _field(_field(plan_slide, "visual"), "kind")
+    diagram = diagram if diagram in CATALOGUE else None
+    if diagram in ARTIFACT_TYPES and not registry.ids("sample_image"):
+        diagram = None
+    try:
+        return _compose_slide(client, model, registry, plan_slide, solution_excerpt, scratch_prs, trace, diagram)
+    except Exception as err:
+        if diagram is None:
+            raise
+        log_llm(f"Slide '{_field(plan_slide, 'title', '')}': no {diagram} diagram, composing without it: {str(err)[:300]}")
+        plain = plan_slide.model_copy(update={"visual": plan_slide.visual.model_copy(update={"kind": "none"})})
+        return _compose_slide(client, model, registry, plain, solution_excerpt, scratch_prs, trace, None)
+
+
+def _compose_slide(client: Any, model: str, registry: "ArtifactRegistry", plan_slide: Any,
+                   solution_excerpt: str, scratch_prs: Any, trace: Any, diagram: Optional[str]):
     """One composed slide: ask for a tree, lay it out, send layout problems back (at most
     MAX_REASKS follow-ups), render into scratch_prs and run the hard checks.
 
     Returns (tree, layout, findings). Raises when the slide still cannot be laid out, so the
     designer's existing skip path handles it. Schema re-asks happen inside instructor; layout
     re-asks are counted here, so a slide makes at most 3 layout attempts."""
-    from digitalagedu.core.llm.ai_setup import llm_kwargs
     from digitalagedu.core.llm.slides.checks import check_slide
     from digitalagedu.core.llm.slides.engine import layout as lay_out
     from digitalagedu.core.llm.slides.schema import SLIDE_COMPOSER_SYSTEM, build_slide_model, slide_prompt
 
     candidates, rows = slide_candidates(registry)
-    model_cls = build_slide_model(candidates, rows, registry.metric_keys(),
-                                  getattr(plan_slide, "section", "") == "application")
+    metrics = registry.metric_keys()
+    section = _field(plan_slide, "section", "")
+    if diagram:  # run images beside a concept diagram were filler: the confusion matrix on an array-slicing slide
+        candidates, rows = (registry.select("sample_image", 6) if diagram in ARTIFACT_TYPES else []), []
+        metrics = metrics if section in ("goal", "application") else []
+    span = _code_span(solution_excerpt, _field(plan_slide, "code_function")) if section == "application" else None
+    numbered = "\n".join(f"{n}: {line}" for n, line in enumerate(solution_excerpt.splitlines(), 1)
+                         if span and span[0] <= n <= min(span[1], span[0] + 59))
+    model_cls = build_slide_model(candidates, rows, metrics, span is not None, diagram=diagram,
+                                  plan_text=plan_slide.model_dump_json() if diagram else "", code_range=span)
     messages = [{"role": "system", "content": SLIDE_COMPOSER_SYSTEM},
-                {"role": "user", "content": slide_prompt(registry, candidates, plan_slide)}]
+                {"role": "user", "content": slide_prompt(registry, candidates, plan_slide, metrics, numbered)}]
     for attempt in range(MAX_REASKS + 1):
         tree = client.chat.completions.create(model=model, response_model=model_cls, max_retries=MAX_REASKS,
                                               messages=messages, **llm_kwargs(model))
-        placed = lay_out(tree, registry)
+        if diagram and not _has_diagram(tree) and attempt < MAX_REASKS:
+            messages += [{"role": "assistant", "content": tree.model_dump_json()},
+                         {"role": "user", "content": f"That slide has no diagram. Return it again with the {diagram} diagram "
+                                                     "leaf, and remove text the diagram already shows."}]
+            continue
+        placed = lay_out(tree, registry, solution_code=solution_excerpt)
         if trace is not None:
             entity = trace.add_entity("slide_tree", tree.model_dump_json(indent=2), ext="json")
             activity = trace.add_activity("slide_layout", "layout_engine", start=None, attempt=attempt,
                                           problems=[f"{p.node_id}: {p.reason}" for p in placed.problems])
             trace.relate("used", activity=activity, entity=entity)
         if not placed.problems:
+            if diagram and not _has_diagram(tree):
+                log_llm(f"Slide '{_field(plan_slide, 'title', '')}': kept without its planned {diagram} diagram")
             slide = render(scratch_prs, placed, tree, registry, solution_excerpt)
             return tree, placed, check_slide(slide, registry, placed)
         messages += [{"role": "assistant", "content": tree.model_dump_json()},

@@ -184,7 +184,7 @@ def _slide_size_in(slide: Any) -> Tuple[float, float]:
 
 
 def _split_name(name: str) -> Tuple[str, str]:
-    for suffix in ("#frame", "#caption"):
+    for suffix in ("#frame", "#caption", "#part", "#art"):  # the last two: diagram parts (render._draw_diagram)
         if name.endswith(suffix):
             return name[: -len(suffix)], suffix
     return name, ""
@@ -582,6 +582,8 @@ def _legacy_containment_exempt(first: _ShapeInfo, second: _ShapeInfo) -> bool:
 
 
 def _frame_caption_related(first: _ShapeInfo, second: _ShapeInfo) -> bool:
+    if first.suffix == second.suffix == "#part":  # two solid parts of one diagram may not touch
+        return False
     return (
         bool(first.base)
         and first.base == second.base
@@ -1280,7 +1282,7 @@ def check_slide(
                 elif info.placed_kind == "compare" and extra_row:
                     candidate = str(extra_row)
                     candidate_kind = "row"
-                elif info.placed_kind in ("image", "compare"):
+                elif info.placed_kind in ("image", "compare", "diagram"):
                     # A placed shape is named by its node id, and the schema already limited its
                     # artifact to registry ids, so there is no id here to look up.
                     candidate = None
@@ -1403,8 +1405,9 @@ def check_slide(
                 accepted.extend(caption_values)
         for info in text_infos:
             # Captions are printed from the registry, never written by the model; a compare leaf's
-            # captions belong to row views its shape name does not link, so they are skipped, not matched
-            if info.placed_kind == "code" or info.suffix == "#caption" or _is_title(info, slide):
+            # captions belong to row views its shape name does not link, so they are skipped, not matched. A diagram's
+            # numbers were checked against the lesson plan when the model wrote them (diagrams.unplanned_numbers)
+            if info.placed_kind in ("code", "diagram") or info.suffix == "#caption" or _is_title(info, slide):
                 continue
             seen_raw: Set[str] = set()
             for token in _number_tokens(info.text):

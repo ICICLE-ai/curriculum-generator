@@ -6,40 +6,25 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from digitalagedu.core.llm.schemas import Module, ProblemStatementSchema
 from digitalagedu.core.llm.context import educator_requests_block
+from digitalagedu.core.llm.slides.diagrams import CATALOGUE, catalogue_text
 from digitalagedu.core.llm.telemetry import build_telemetry_prompt_summary, format_milestone_subsystems
 
 
 
+VisualKind = Literal[(*CATALOGUE, "run_image", "none")]
+
+
 class ConceptVisualSpec(BaseModel):
-    """Specification of the visual graphic or animation for one slide."""
-    category: Literal[
-        "flowchart",
-        "network_architecture",
-        "confusion_matrix",
-        "metric_comparison",
-        "data_distribution",
-        "loss_surface_3d",
-        "artifact_morph",
-        "custom_matplotlib"
-    ] = Field(
+    """What one slide shows: a diagram type from slides/diagrams.py, this run's images, or nothing."""
+    kind: VisualKind = Field(
         ...,
-        description="The primary category of visual generator in visual_kit to use."
+        description="A diagram type from the DIAGRAM CATALOGUE; run_image for this run's photos, masks, heat maps or plots; "
+                    "none only on 'why' slides."
     )
     visual_idea: str = Field(
         ...,
-        description="Detailed visual specification (e.g. 'draw_architecture with input (B, 3, 224, 224) -> ViT -> Class logits')."
-    )
-    suggested_recipe_query: str = Field(
-        ...,
-        description="Search keywords to retrieve matching atomic visual recipe from Qdrant vector database."
-    )
-    use_artifact: bool = Field(
-        default=False,
-        description="Whether to incorporate authentic pipeline image/mask artifacts into this visual."
-    )
-    artifact_type: Optional[str] = Field(
-        default=None,
-        description="Optional artifact role: 'raw_sample', 'mask_sample', 'contrastive_pair', or None."
+        description="What it shows, concretely: the boxes, layers, cells or curves and their labels, or which run image and why. "
+                    "Write out every number the diagram needs, e.g. '784 inputs, 32 hidden units, 10 outputs'."
     )
 
 
@@ -122,8 +107,8 @@ class LessonSlide(BaseModel):
     )
     visual: ConceptVisualSpec = Field(
         ...,
-        description="The slide's graphic. Method slides: a conceptual diagram of the mechanism (architecture, data flow, "
-                    "before/after). Goal and application slides: this run's real data or artifacts."
+        description="The slide's graphic. Overview and method slides: the diagram type that best shows the idea. "
+                    "Goal and application slides: run_image, or a diagram."
     )
     evidence: List[EvidenceItem] = Field(
         default_factory=list,
@@ -207,6 +192,19 @@ class LessonPlan(BaseModel):
         coded = [s.title for s in self.slides if s.code_function and s.section != "application"]
         if coded:
             problems.append(f"only application slides may set `code_function`; remove it from {coded}")
+        drawn = lambda s: s.visual.kind in CATALOGUE
+        plain = [s.title for s in self.slides if s.section == "overview" and not drawn(s)]
+        if plain:
+            problems.append(f"overview slides need a diagram from the catalogue as `visual.kind`: {plain}")
+        undrawn = [m for m in self.methods if counts[m] and not any(drawn(s) for s in method_slides if s.method == m)]
+        if undrawn:
+            problems.append(f"each method needs at least one slide whose `visual.kind` is a diagram: {undrawn}")
+        empty = [s.title for s in self.slides if s.visual.kind == "none" and s.section != "why"]
+        if empty:
+            problems.append(f"only 'why' slides may use visual kind 'none': {empty}")
+        kinds = [s.visual.kind for s in self.slides if drawn(s)]
+        if len(kinds) >= 4 and len(set(kinds)) < 3:
+            problems.append(f"the deck draws {len(kinds)} diagrams of only {len(set(kinds))} type(s); use at least 3 different types")
         no_data = [s.title for s in self.slides if s.section in ("goal", "application") and not s.evidence]
         if no_data:
             problems.append(f"goal and application slides need at least one real number in `evidence`: {no_data}")
@@ -215,7 +213,7 @@ class LessonPlan(BaseModel):
         return self
 
 
-LESSON_PLANNER_SYSTEM = """You are an expert computing professor planning one week's lecture deck. The slides are the
+LESSON_PLANNER_SYSTEM = f"""You are an expert computing professor planning one week's lecture deck. The slides are the
 main way students learn this material, so they must teach, not summarize.
 
 TEACHING ORDER (each section is required, in this order):
@@ -238,7 +236,15 @@ RULES:
 - Facts about methods must be correct; when unsure, say less rather than guess.
 - Numbers in `evidence` are copied verbatim from the PHASE 1 PIPELINE TELEMETRY. Never invent or round them differently.
 - `code_function` only on application slides, and only names from the verified solution.
-- Every slide has a visual: conceptual diagrams for methods, real data or artifacts for goal and application.
+- Every slide has a visual. Overview and method slides teach through a diagram from the catalogue below; goal and
+  application slides show this run's images or a diagram. Use run_image on a method slide only when the image itself
+  shows the method working (a mask, a heat map), never as decoration.
+- Pick the type that shows the mechanism, not the easiest one, and vary the types across the deck.
+- `visual_idea` lists the exact labels and every number the diagram needs; numbers left out can't be drawn.
+
+DIAGRAM CATALOGUE (`visual.kind`):
+{catalogue_text()}
+
 - Formulas are plain text (e.g. 'IoU = |A ∩ B| / |A ∪ B|'), never LaTeX: slides cannot render it."""
 
 
@@ -297,28 +303,15 @@ def solution_symbols(solution_code: str) -> List[str]:
     return [n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
 
 
-def solution_excerpt(solution_code: str, name: str, max_lines: int = 8, width: int = 64) -> Tuple[Optional[str], str]:
-    """(resolved name, source) of the named function/class, matching the closest name if the planner misspelled it.
-    Cut to `max_lines` lines as displayed in the slide's code box, where lines longer than `width` wrap."""
+def find_symbol(solution_code: str, name: str) -> Optional[ast.AST]:
+    """The named function or class in the solution, matching the closest name if the planner misspelled it."""
     try:
         tree = ast.parse(solution_code or "")
     except SyntaxError:
-        return None, ""
+        return None
     nodes = {n.name: n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
     match = name if name in nodes else next(iter(difflib.get_close_matches(name or "", list(nodes), n=1, cutoff=0.5)), None)
-    if not match:
-        return None, ""
-    lines = (ast.get_source_segment(solution_code, nodes[match]) or "").splitlines()
-    rows = [max(1, -(-len(line) // width)) for line in lines]  # wrapped display rows per line (ceil)
-    if sum(rows) <= max_lines:
-        return match, "\n".join(lines)
-    shown, used = [], 0
-    for line, n in zip(lines, rows):
-        if used + n > max_lines - 1:  # keep a row for "..."
-            break
-        shown.append(line)
-        used += n
-    return match, "\n".join(shown + ["    ..."])
+    return nodes.get(match)
 
 
 def _artifact_lines(artifacts: Optional[Dict[str, str]], fmt: str) -> str:
@@ -393,6 +386,7 @@ Put a problem in `issues` only if it would hurt a student's understanding; every
 - jargon or symbols a beginner cannot understand from the slide itself (the slide must explain its own terms)
 - a factual error about the method or concept
 - the same layout as an earlier slide shown to you (give a concrete alternative)
+- a diagram that is wrong, or that does not show this slide's idea
 - a slide that does not teach its point
 A slide with only polish left is acceptable. Changes of taste go in `polish`, never in `issues`.
 Every issue must be a concrete, actionable fix."""
