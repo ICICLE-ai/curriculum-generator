@@ -1,18 +1,51 @@
 # Pedagogical rubric shared by the AI judge (digitalagedu/core/eval/judge.py) and the expert rating sheet
 # (scripts/rating_packet.py), so their scores line up dimension by dimension.
-# Adapted from Instructional Agents (revision effort, arXiv 2508.19611) and Quality Matters-style alignment criteria.
-# Scale: 1 (worst) to 5 (best) on every dimension.
+# Adapted from SLATE (arXiv 2609.06212), EduBench (arXiv 2505.16160), TeachCraft and Quality Matters-style alignment
+# criteria. Scale: 1 (worst) to 5 (best) on every dimension. G-Eval sends each question only the materials in `sees`
+# (default: all), plus the run's data when `run_data` is true.
+viewpoint: >-
+  You are judging materials for a student at the stated level who is learning alone. There is no instructor to explain,
+  correct or fill gaps. Judge what the student would learn; polish and length are not quality.
 dimensions:
-  - id: revision_effort
-    question: "How much would an instructor have to change before using this week's materials with students?"
+  - id: sequence
+    question: "Is every idea taught after the ideas it depends on?"
+    sees: [slides]
     anchors:
-      1: "Unusable: must be rewritten from scratch."
-      2: "Major revision: several sections wrong, missing or misleading."
-      3: "Moderate revision: usable after a few substantive edits."
-      4: "Minor revision: small wording or layout fixes only."
-      5: "Use as is."
+      1: "The order is confusing throughout."
+      2: "Several ideas come before what they depend on."
+      3: "One or two ideas are out of order."
+      4: "Sensible order, with one small jump."
+      5: "Every idea builds on earlier ones."
+  - id: coverage
+    question: "Is every learning objective actually taught in the slides, their notes or the overview, not just mentioned?"
+    sees: [overview, slides]
+    anchors:
+      1: "Almost no objective is taught."
+      2: "About half the objectives are not taught."
+      3: "One objective is not taught, or several are only mentioned."
+      4: "All objectives are taught, one of them thinly."
+      5: "All objectives are fully taught."
+  - id: worked_examples
+    question: "Does the lesson show a full example before asking students to do it alone, then reduce the help?"
+    sees: [exercise, slides]
+    anchors:
+      1: "There is no worked example."
+      2: "Examples show only results, not the steps."
+      3: "A full example for some key skills, or no step between the example and the exercise."
+      4: "A full example for most key skills, and help is reduced in stages."
+      5: "A full example for every key skill, with help reduced steadily."
+  - id: practice
+    question: "Does the exercise make students apply and analyse, not just recall or copy?"
+    sees: [exercise, tests]
+    anchors:
+      1: "Copying or recall only."
+      2: "Mostly recall, with one small application."
+      3: "Students apply ideas in familiar steps."
+      4: "Mostly application, with some analysis or explanation."
+      5: "Students apply, analyse and justify, at the level the objectives promise."
   - id: technical_accuracy
     question: "Are the explanations, equations, code and claims technically correct?"
+    run_data: true
     anchors:
       1: "Major errors that would teach students something false."
       2: "Several errors or misleading simplifications."
@@ -37,6 +70,7 @@ dimensions:
       5: "Every objective is assessed at its stated level."
   - id: real_data_use
     question: "Do the slides and exercise teach from this run's real data and results (not generic examples)?"
+    run_data: true
     anchors:
       1: "Generic; the run's data is absent."
       2: "Run data appears only as decoration."
@@ -48,6 +82,14 @@ dimensions:
     anchors:
       1: "Unclear what to do."
       2: "Major gaps in instructions or scaffolding."
-      3: "Doable with instructor help."
+      3: "Doable only with some outside help."
       4: "Clear; small ambiguities."
       5: "Fully clear, well scaffolded steps."
+  - id: self_study
+    question: "Could a student at this level learn this week's objectives alone from these materials?"
+    anchors:
+      1: "Could not learn it from these."
+      2: "Would get stuck often."
+      3: "Would learn the main ideas but get stuck at some points."
+      4: "Would learn it, with small confusions."
+      5: "Could learn all of it alone."

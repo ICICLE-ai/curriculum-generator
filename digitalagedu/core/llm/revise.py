@@ -164,7 +164,7 @@ def revise_run(exercises_dir: str, telemetry_dir: Optional[str], root_config: An
             quiz = Quiz.model_validate(quiz) if quiz and "error" not in quiz else None
             rec = {"status": "ok", **eval_run.evaluate_week(
                 week_dir, eval_dir, client, models.judge, run_facts, level, judge.load_rubric(), 1, log,
-                [telemetry_dir] if telemetry_dir else [], quiz=quiz)}
+                [telemetry_dir] if telemetry_dir else [], quiz=quiz, scoring="geval", samples=3)}
             path = os.path.join(eval_dir, f"Week_{week.week:02d}_{week.module_id}_evaluation.json")
             write_file(path, lambda f: json.dump(rec, f, indent=2))
             try:

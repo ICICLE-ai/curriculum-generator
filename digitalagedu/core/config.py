@@ -40,8 +40,11 @@ class LLMModels(BaseModel):
     coder: str = "glm-5"  # QA tests, reference solutions, starter code, repairs
     arbiter: str = "deepseek-v4-flash"  # a different family from the coder, so it doesn't judge its own model's code
     # sees slide screenshots, so it must accept images (glm-5 does not). gemma, not deepseek: ~2x faster (median 43 vs
-    # 86 s) and the same final decision on 82% of 50 slides in the review test (job af5759b7, scripts/vlm_review_test)
+    # 86 s) and the same final decision on 62% of 50 slides in the review test (job af5759b7, scripts/vlm_review_test)
     slide_reviewer: str = "gemma"
+    # reads each finished slide and its notes for false statements; not the slides' model family. glm-5 caught 6 of 11
+    # known mistakes at ~20 s a slide, gemma 7 at ~95 s (2026-12-24, one deck)
+    fact_checker: str = "glm-5"
     # slide code and edits. qwen3-small since Dec 7 2026: NRP moved it to Qwen3.8-27B, which streamed 126 tok/s (deepseek
     # 48) with images and sat nearly idle while deepseek ran ~96 requests. Switched without an A/B test (schedule): the
     # older qwen3-small wrote buggy chart code and ignored length limits, so if decks get worse, revert to

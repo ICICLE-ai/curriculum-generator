@@ -5,11 +5,15 @@ content that is wrong (a false array sum) or can't be drawn, and a layout functi
 boxes, circles, tables, pictures and paths in inches, measured with the real font. render.py draws the Parts as
 native shapes. Adding a type means one spec, one layout function and one CATALOGUE entry.
 """
+import ast
+import json
 import math
+import operator
 import random
 import re
 from dataclasses import dataclass, field
-from typing import Annotated, Any, Callable, Dict, List, Literal, NamedTuple, Optional, Sequence, Tuple, Type
+from typing import (Annotated, Any, Callable, Dict, List, Literal, NamedTuple, Optional, Sequence, Tuple, Type, Union,
+                    get_args, get_origin)
 
 import numpy as np
 from PIL import Image
@@ -34,9 +38,10 @@ def _text(limit: int):
         value = value.strip()
         if not value or len(value) > limit:
             raise ValueError(f"{value[:30]!r} must have 1 to {limit} characters (it has {len(value)})")
-        if "..." in value or "…" in value or "lorem" in value.lower():
+        if value.endswith(("...", "…")) or "lorem" in value.lower():  # arr[..., 2] is NumPy
             raise ValueError(f"{value[:30]!r} is placeholder text; write real content")
         return value
+    check.says = f"text of at most {limit} characters"
     return Annotated[str, AfterValidator(check)]
 
 
@@ -45,6 +50,7 @@ def _count(low: int, high: int):
         if not low <= len(value) <= high:
             raise ValueError(f"needs {low} to {high} entries, got {len(value)}")
         return value
+    check.says = f"{low} to {high}" if low < high else f"exactly {low}"
     return AfterValidator(check)
 
 
@@ -53,11 +59,38 @@ def _between(low: int, high: int):
         if not low <= value <= high:
             raise ValueError(f"must be {low} to {high}, got {value}")
         return value
+    check.says = f"a whole number from {low} to {high}"
     return Annotated[int, AfterValidator(check)]
+
+
+def limits_text(tp: Any, meta: Sequence[Any] = ()) -> str:
+    """A spec's fields with the limits its validators enforce, for the prompt: the schema sent to the model leaves them
+    out, so it used to learn each one from a rejection (31 rejected patches in job f29fcdf6)."""
+    origin, args = get_origin(tp), get_args(tp)
+    if origin is Annotated:
+        return limits_text(args[0], args[1:])
+    if origin is Union:
+        return limits_text(next(a for a in args if a is not type(None))) + ", optional"
+    says = next((m.func.says for m in meta if hasattr(getattr(m, "func", None), "says")), "")
+    if origin is list:
+        return f"a list of {says or 'any number of'} x ({limits_text(args[0])})"
+    if origin is Literal:
+        return "one of " + ", ".join(json.dumps(a, ensure_ascii=False) for a in args)
+    if isinstance(tp, type) and issubclass(tp, BaseModel):
+        return "{" + "; ".join(f"{name}: {limits_text(f.annotation, f.metadata)}" for name, f in tp.model_fields.items()) + "}"
+    return says or {str: "text", bool: "true or false"}.get(tp, "a whole number")
 
 
 class _Spec(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _blank_means_left_out(cls, data):
+        """Models send "" for an optional field they don't need; refusing it cost a minute-long re-ask."""
+        if not isinstance(data, dict):
+            return data
+        return {k: v for k, v in data.items() if v != "" or k not in cls.model_fields or cls.model_fields[k].is_required()}
 
 
 class Item(_Spec):
@@ -67,7 +100,6 @@ class Item(_Spec):
 
 class Flow(_Spec):
     stages: Annotated[List[Annotated[List[Item], _count(1, 3)]], _count(2, 6)]
-    loop: Optional[_text(40)] = None
 
     @model_validator(mode="after")
     def _no_crossing_arrows(self):
@@ -126,9 +158,14 @@ class Layer(_Spec):
 class Network(_Spec):
     layers: Annotated[List[Layer], _count(2, 5)]
 
+    @model_validator(mode="after")
+    def _inputs_have_no_activation(self):
+        self.layers[0].activation = None  # a live slide labelled all three layers ReLU
+        return self
+
 
 class Levels(_Spec):
-    levels: Annotated[List[Item], _count(2, 5)]
+    levels: Annotated[List[Item], _count(2, 5)]  # the foundation first: drawn at the bottom
     shape: Literal["pyramid", "blocks"] = "blocks"
 
 
@@ -163,6 +200,16 @@ class Grid(_Spec):
 class Array(_Spec):
     grids: Annotated[List[Grid], _count(1, 3)]
     joins: List[Literal["→", "+", "-", "×", "="]] = []
+
+    @model_validator(mode="before")
+    @classmethod
+    def _results_are_not_highlighted(cls, data):
+        """Models copy the source's highlight onto the result, where it is out of range or lights half of the patch."""
+        if isinstance(data, dict) and isinstance(data.get("grids"), list) and isinstance(data.get("joins"), list):
+            after = {k + 1 for k, sign in enumerate(data["joins"]) if sign == "→"}
+            data = {**data, "grids": [{**g, "highlight": None} if k in after and isinstance(g, dict) else g
+                                      for k, g in enumerate(data["grids"])]}
+        return data
 
     @model_validator(mode="after")
     def _is_correct(self):
@@ -216,7 +263,7 @@ class Pixels(_Spec):
 class Patches(_Spec):
     artifact: str
     per_side: _between(2, 8)
-    note: _text(110)
+    note: Optional[_text(110)] = None
 
 
 class Dim(_Spec):
@@ -281,7 +328,7 @@ class Bar(_Spec):
 
 class Bars(_Spec):
     measure: _text(40)
-    bars: Annotated[List[Bar], _count(2, 8)]
+    bars: Annotated[List[Bar], _count(2, 10)]
 
 
 class Venn(_Spec):
@@ -327,6 +374,111 @@ class Term(_Spec):
 class Equation(_Spec):
     formula: _text(70)
     terms: Annotated[List[Term], _count(2, 5)]
+
+
+_OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
+              ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.Pow: operator.pow}
+_FUNCTIONS = {"exp": math.exp, "log": math.log, "ln": math.log, "log2": math.log2, "log10": math.log10, "sqrt": math.sqrt,
+              "max": max, "min": min, "abs": abs, "round": round, "floor": math.floor, "ceil": math.ceil}
+
+
+def calculate(text: str) -> float:
+    """The value of plain arithmetic such as '0.50 - 0.1 * 0.20'. Walks the parsed expression and allows only numbers,
+    operators and _FUNCTIONS, so model text is never executed. ValueError for anything else."""
+    source = re.sub(r"(?<=[\d)])\s*x\s*(?=[\d(])", "*", text)  # '28 x 28'
+    for sign, code in (("×", "*"), ("·", "*"), ("÷", "/"), ("−", "-"), ("–", "-"), ("^", "**")):
+        source = source.replace(sign, code)
+
+    def value(node: ast.AST) -> float:
+        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+            return node.value
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+            return -value(node.operand) if isinstance(node.op, ast.USub) else value(node.operand)
+        if isinstance(node, ast.BinOp) and type(node.op) in _OPERATORS:
+            a, b = value(node.left), value(node.right)
+            if isinstance(node.op, ast.Pow) and (abs(a) > 1e6 or abs(b) > 20):
+                raise ValueError("the power is too large")
+            return _OPERATORS[type(node.op)](a, b)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _FUNCTIONS and not node.keywords:
+            return _FUNCTIONS[node.func.id](*(value(a) for a in node.args))
+        raise ValueError(f"only numbers, + - * / ** ( ) and {', '.join(_FUNCTIONS)} are allowed")
+
+    try:
+        result = value(ast.parse(source.strip(), mode="eval").body)
+        if isinstance(result, complex) or not math.isfinite(result):
+            raise ValueError("it has no ordinary number as its value")
+        return float(result)
+    except (SyntaxError, ArithmeticError, TypeError, ValueError, RecursionError) as err:
+        raise ValueError(f"can't calculate {text!r}: {err}") from None
+
+
+def _numbers_in(text: str) -> set:
+    """1,000 is one number; the shape [8,784] is two."""
+    return {float(n) for n in _NUMBER.findall(re.sub(r"(?<![\[\d])(\d{1,3}),(?=\d{3}(?!\d))", r"\1", text))}
+
+
+def _check_sum(calc: str, shown: str, where: str, words_too: bool = False) -> None:
+    """`shown` must be the value of `calc`, rounded to the decimals it shows."""
+    want = calculate(calc)
+    if words_too:  # '7 of 9, so 0.778': one of its numbers must be the value
+        shown = min(re.findall(r"-?\d+(?:\.\d+)?", shown), key=lambda n: abs(float(n) - want), default=shown)
+    if not re.fullmatch(r"-?\d+(\.\d+)?", shown):
+        raise ValueError(f"{where}: {shown!r} must be only the number that {calc!r} gives; put its meaning in the text")
+    decimals = len(shown.partition(".")[2])
+    if abs(want - float(shown)) > 0.5 * 10 ** -decimals + 1e-9:
+        raise ValueError(f"{where}: {calc} is {want:.6g}, not {shown}")
+
+
+class Step(_Spec):
+    text: Annotated[_text(80), AfterValidator(lambda t: re.sub(r"(?i)^step \d+[:.]?\s*(?=\S)", "", t))]  # steps are numbered when drawn
+    calc: Optional[_text(60)] = None
+    result: Optional[_text(16)] = None
+
+
+class TryIt(_Spec):
+    question: _text(90)
+    calc: Optional[_text(60)] = None
+    answer: _text(60)
+
+
+class WorkedExample(_Spec):
+    given: _text(110)
+    steps: Annotated[List[Step], _count(2, 4)]
+    result: _text(90)
+    try_it: Optional[TryIt] = None
+
+    @model_validator(mode="after")
+    def _sums_are_right(self):
+        known = _numbers_in(self.given)
+        for n, step in enumerate(self.steps, 1):
+            if (step.calc is None) != (step.result is None):
+                raise ValueError(f"step {n}: give both calc and result, or neither")
+            known |= _numbers_in(step.text)
+            if step.calc:
+                _check_sum(step.calc, step.result, f"step {n}")
+                new = _unexplained(_numbers_in(step.calc), known)
+                if new:
+                    raise ValueError(f"step {n}: {new} is not in `given`, this step's text or an earlier result")
+                known |= _numbers_in(step.result)
+        new = _unexplained(_numbers_in(self.result), known)
+        if new:
+            raise ValueError(f"result: {new} is not in `given` or any step")
+        if self.try_it and self.try_it.calc:
+            _check_sum(self.try_it.calc, self.try_it.answer, "try_it", words_too=True)
+        return self
+
+    def answer(self) -> str:
+        """The 'Now try' answer for the speaker notes; empty without a question."""
+        t = self.try_it
+        if t is None:
+            return ""
+        joined = "" if not t.calc else f"{t.calc} = " if re.fullmatch(r"-?\d+(\.\d+)?", t.answer) else f"{t.calc}, so "
+        return f"Answer to 'Now try': {joined}{t.answer}"
+
+
+def _unexplained(numbers: set, known: set) -> List[str]:
+    """Those not in `known`, apart from small whole numbers, which count things."""
+    return [f"{n:g}" for n in sorted(numbers - known) if n > 10 or n != int(n)]
 
 
 # ---- drawing primitives --------------------------------------------------------------------------------------------
@@ -419,17 +571,16 @@ def _join(names: Sequence[str]) -> str:
 
 def _flow(s: Flow, d: Drawing, _) -> str:
     n, gap = len(s.stages), 0.45
-    room = 0.55 if s.loop else 0.0
     most = max(len(stage) for stage in s.stages)
     down = d.h > d.w * 0.9
     rows = 1 if down or (d.w - gap * (n - 1)) / n >= 1.6 or most > 1 else 2
     spots: List[Tuple[float, float, float, float]] = []
     if down:
-        w, h = d.w - room, (d.h - 0.35 * (n - 1)) / n
+        w, h = d.w, (d.h - 0.35 * (n - 1)) / n
         spots = [(0, i * (h + 0.35), w, h) for i in range(n)]
     else:
         cols = math.ceil(n / rows)
-        w, h = (d.w - gap * (cols - 1)) / cols, (d.h - room - 0.45 * (rows - 1)) / rows
+        w, h = (d.w - gap * (cols - 1)) / cols, (d.h - 0.45 * (rows - 1)) / rows
         h_box = h if most > 1 else min(h, 1.7)
         for i in range(n):
             row, col = divmod(i, cols)
@@ -453,20 +604,7 @@ def _flow(s: Flow, d: Drawing, _) -> str:
                                            border=PALETTE[i % len(PALETTE)]))
     for i in range(n - 1):
         d.links += [(a, b, True, "muted") for a in ids[i] for b in ids[i + 1]]
-    if s.loop:
-        first, last = d.parts[ids[0][0]], d.parts[ids[n - 1][-1]]
-        if down:
-            d.problems.append("a loop needs a wide box: give the diagram the slide's full width")
-        elif rows == 1:
-            y = max(p.y + p.h for p in d.parts) + 0.18
-            a, b = last.x + last.w / 2, first.x + first.w / 2
-            d.path([(a, last.y + last.h), (a, y), (b, y), (b, first.y + first.h)], "cyan", arrow=True)
-            d.add("text", (a + b) / 2 - 2, y + 0.03, 4, 0.32, [Line(s.loop, MIN_PT, False, "cyan")])
-        else:
-            d.path([(last.x + last.w / 2, last.y), (first.x + first.w / 2, first.y + first.h)], "cyan", arrow=True)
-            d.add("text", 0, d.h - 0.35, d.w, 0.35, [Line(f"Back to the start: {s.loop}", MIN_PT, False, "cyan")])
-    names = [" and ".join(i.label for i in stage) for stage in s.stages]
-    return "Flow: " + _join(names) + (f"; loops back: {s.loop}" if s.loop else "")
+    return "Flow: " + _join([" and ".join(i.label for i in stage) for stage in s.stages])
 
 
 def _ring(d: Drawing, items: Sequence[Item], centre: Optional[str], hub: bool) -> None:
@@ -549,7 +687,10 @@ def _tree(s: Tree, d: Drawing, _) -> str:
 def _network(s: Network, d: Drawing, _) -> str:
     n = len(s.layers)
     w = d.w / n
-    texts = [(f"{x.label}: {x.units:,}", x.activation, w - 0.15, 0.95) for x in s.layers]
+    # The planner often writes the size into the label, or "none" as an activation; neither is shown twice or as a word
+    texts = [(x.label if x.units in _numbers_in(x.label) else f"{x.label}: {x.units:,}",
+              None if (x.activation or "").strip().lower() in ("", "none", "n/a", "-") else x.activation, w - 0.15, 0.95)
+             for x in s.layers]
     pt = _shared_pt(d, texts)
     area = d.h - 1.05
     r = min(0.24, area / 13)
@@ -577,26 +718,28 @@ def _network(s: Network, d: Drawing, _) -> str:
 
 
 def _levels(s: Levels, d: Drawing, _) -> str:
-    n, gap = len(s.levels), 0.1
+    n, gap, levels = len(s.levels), 0.1, s.levels[::-1]  # drawn from the top; the spec starts at the foundation
     h = min((d.h - gap * (n - 1)) / n, 1.1)
     top = (d.h - n * h - gap * (n - 1)) / 2
     full = min(d.w, 9.0)
     widths = [full * (0.5 + 0.5 * (k + 1) / n) if s.shape == "pyramid" else full for k in range(n)]
-    pt = _shared_pt(d, [(i.label, i.note, w, h) for i, w in zip(s.levels, widths)])
-    for k, (item, w) in enumerate(zip(s.levels, widths)):
+    pt = _shared_pt(d, [(i.label, i.note, w, h) for i, w in zip(levels, widths)])
+    for k, (item, w) in enumerate(zip(levels, widths)):
         d.add("box", (d.w - w) / 2, top + k * (h + gap), w, h, _lines(item.label, item.note, pt), fill="card",
               border=PALETTE[k % len(PALETTE)])
-    return "Levels, top to bottom: " + ", ".join(i.label for i in s.levels)
+    return "Levels, from the foundation up: " + ", ".join(i.label for i in s.levels)
 
 
 def _grid_table(d: Drawing, x: float, cell: Tuple[float, float], label: str, rows: List[List[Tuple[str, str, str]]],
                 area: float, label_h: float) -> int:
     w, h = cell[0] * len(rows[0]), cell[1] * len(rows)
     y = label_h + (area - label_h - h) / 2
+    roomy = min(cell) >= 0.9 and all(len(text) <= 4 for row in rows for text, *_ in row)
     index = d.add("table", x, y, w, h, cells=tuple(tuple(r) for r in rows), widths=(cell[0],) * len(rows[0]),
-                  heights=(cell[1],) * len(rows), pt=14 if cell[0] >= 0.55 and cell[1] >= 0.36 else MIN_PT)
+                  heights=(cell[1],) * len(rows), pt=20 if roomy else 14 if cell[0] >= 0.55 and cell[1] >= 0.36 else MIN_PT)
     wide = max(w, 1.5)
-    lines = [Line(label, MIN_PT, True)]
+    pt = next((p for p in range(18, MIN_PT, -1) if _height([Line(label, p, True)], wide - 2 * PAD) <= label_h - 2 * PAD), MIN_PT)
+    lines = [Line(label, pt, True)]
     if _height(lines, wide - 2 * PAD) > label_h - 2 * PAD + 1e-6:
         d.problems.append(f'the grid label "{label}" is too long for its {wide:.1f} in grid: shorten it')
     d.add("text", x + w / 2 - wide / 2, y - label_h, wide, label_h, lines)
@@ -608,7 +751,7 @@ def _tables(d: Drawing, grids: List[Tuple[str, List[List[Tuple[str, str, str]]]]
     cols = sum(len(g[1][0]) for g in grids)
     rows = max(len(g[1]) for g in grids)
     # A grid narrower than its 1.5 in label still needs the label's width
-    cell = min(0.75, (d.w - gap * len(joins)) / cols, (area - label_h) / rows)
+    cell = min(1.1, (d.w - gap * len(joins)) / cols, (area - label_h) / rows)
     slots = [max(1.5, cell * len(g[1][0])) for g in grids]
     if sum(slots) + gap * len(joins) > d.w:
         cell = min(cell, (d.w - gap * len(joins) - 1.5 * sum(cell * len(g[1][0]) < 1.5 for g in grids)) / cols)
@@ -632,7 +775,20 @@ def _array(s: Array, d: Drawing, _) -> str:
             and g.highlight.cols[0] <= c < g.highlight.cols[1]
         return [[(v, "cyan", "bg") if lit(r, c) else (v, "card", "text") for c, v in enumerate(row)]
                 for r, row in enumerate(g.cells)]
-    _tables(d, [(g.label, body(g)) for g in s.grids], s.joins, d.h)
+    grids = [(g.label, body(g)) for g in s.grids]
+    repeated = False
+    if len(grids) == 3 and s.joins[0] in "+-×" and s.joins[1] == "=":  # show a broadcast grid at its stretched size
+        rows, cols = len(s.grids[2].cells), len(s.grids[2].cells[0])
+        for k in (0, 1):
+            label, cells = grids[k]
+            r, c = len(cells), len(cells[0])
+            if (r, c) != (rows, cols) and rows % r == 0 and cols % c == 0:
+                repeated = True
+                grids[k] = (label, [[cells[i % r][j % c] if i < r and j < c else (cells[i % r][j % c][0], "bg", "muted")
+                                     for j in range(cols)] for i in range(rows)])
+    _tables(d, grids, s.joins, d.h - (CAPTION_H + 0.05 if repeated else 0))
+    if repeated:
+        d.caption("Faded cells are repeats: they are used in the calculation but never stored")
     out = s.grids[0].label
     for sign, g in zip(s.joins, s.grids[1:]):
         out += f" {sign} {g.label}"
@@ -702,7 +858,7 @@ def _patches(s: Patches, d: Drawing, registry) -> str:
     d.add("text", left, 0, d.w - left, area, _lines(f"{n} x {n} = {n * n} patches", s.note, pt), align="left")
     label = registry.caption(s.artifact)
     d.add("text", 0, d.h - CAPTION_H, square + 0.2, CAPTION_H, [Line(label, MIN_PT, colour="muted")])
-    return f"{label} cut into {n} x {n} = {n * n} patches. {s.note}"
+    return f"{label} cut into {n} x {n} = {n * n} patches. {s.note or ''}".strip()
 
 
 def _tensor(s: Tensor, d: Drawing, _) -> str:
@@ -718,11 +874,15 @@ def _tensor(s: Tensor, d: Drawing, _) -> str:
     for k, t in enumerate(s.shapes):
         rank, cx, colour = len(t.dims), k * (w + gap) + w / 2, PALETTE[k % len(PALETTE)]
         off = size * 0.13
-        # rank 1: a strip; rank 2: a sheet; rank 3: stacked sheets; rank 4: two stacks, one behind the other
-        sheets = {1: [(0, 0)], 2: [(0, 0)], 3: [(2, -2), (1, -1), (0, 0)],
-                  4: [(4.6, -2), (3.6, -1), (2.6, 0), (0.4, -0.6), (-0.6, 0.4), (-1.6, 1.4)]}[rank]
-        sheet_w = size * 0.18 if rank == 1 else size * (0.8 if rank == 4 else 1)
-        sheet_h = size * (0.8 if rank == 4 else 1)
+        # rank 1: a strip; rank 2: a sheet; rank 3: a sheet per channel, up to 3; rank 4: one such stack per item, up to 4
+        channels = min(next((x.size for x in t.dims if x.name.upper().startswith("C") and x.size), 3), 3)
+        layers = range(channels - 1, -1, -1)
+        sheets = [(c, -c) for c in layers] if rank == 3 else [(0, 0)]
+        if rank == 4:
+            stacks = min(t.dims[0].size or 3, 4)
+            sheets = [(2.6 * (i - (stacks - 1) / 2) + s * 0.7, -s * 0.7) for i in reversed(range(stacks)) for s in layers]
+        sheet_w = size * 0.18 if rank == 1 else size * (0.55 if rank == 4 else 1)
+        sheet_h = size * (0.55 if rank == 4 else 1)
         for dx, dy in sheets:
             d.add("rect", cx - sheet_w / 2 + dx * off, mid - sheet_h / 2 + dy * off, sheet_w, sheet_h, fill="card", border=colour,
                   art=True)
@@ -920,6 +1080,41 @@ def _equation(s: Equation, d: Drawing, _) -> str:
     return f"Equation {s.formula}, where " + "; ".join(f"{t.symbol} is {t.meaning}" for t in s.terms)
 
 
+def _worked_example(s: WorkedExample, d: Drawing, _) -> str:
+    """Given at the top, one table row per step (what we do, then the sum), the result, and a question to try."""
+    sums = any(step.calc for step in s.steps)
+    widths = [0.5, d.w - 0.5] if not sums else [0.5, (d.w - 0.5) * 0.52, (d.w - 0.5) * 0.48]
+    rows = [[str(n), step.text] + ([f"{step.calc} = {step.result}" if step.calc else ""] if sums else [])
+            for n, step in enumerate(s.steps, 1)]
+    gap = 0.12
+    for pt in range(MAX_PT, MIN_PT - 1, -1):
+        ends = [[Line(f"Given: {s.given}", pt, True)], [Line(f"Result: {s.result}", pt, True, "bg")]]
+        if s.try_it:
+            ends.append([Line(f"Now try: {s.try_it.question}", pt, True, "gold")])
+        end_h = [_height(lines, d.w - 2 * PAD) + 2 * PAD for lines in ends]
+        row_h = [max(_height([Line(t, pt, c != 1)], widths[c] - 2 * PAD) for c, t in enumerate(row)) + 0.16 for row in rows]
+        need = sum(end_h) + sum(row_h) + gap * len(ends)
+        if need <= d.h:
+            break
+    else:
+        d.problems.append(f"the worked example needs {need:.1f} in of height and has {d.h:.1f}: shorten its texts, drop a step, "
+                          "or give it more weight")
+        return ""
+    spare = min((d.h - need) / len(rows), 0.3)
+    row_h = [h + spare for h in row_h]
+    y = (d.h - need - spare * len(rows)) / 2
+    d.add("box", 0, y, d.w, end_h[0], ends[0], fill="card", border="cyan", align="left")
+    y += end_h[0] + gap
+    d.add("table", 0, y, d.w, sum(row_h), widths=tuple(widths), heights=tuple(row_h), pt=pt, align="left",
+          cells=tuple(tuple((t, "card", "text" if c == 1 else "cyan") for c, t in enumerate(row)) for row in rows))
+    y += sum(row_h) + gap
+    d.add("box", 0, y, d.w, end_h[1], ends[1], fill="emerald", align="left")
+    if s.try_it:
+        d.add("box", 0, y + end_h[1] + gap, d.w, end_h[2], ends[2], fill="card", border="gold", align="left")
+    return (f"Worked example. Given: {s.given}. " + " ".join(f"Step {r[0]}: {', '.join(t for t in r[1:] if t)}." for r in rows)
+            + f" Result: {s.result}")
+
+
 # ---- the catalogue -------------------------------------------------------------------------------------------------
 
 class Entry(NamedTuple):
@@ -927,46 +1122,55 @@ class Entry(NamedTuple):
     draw: Callable[[Any, Drawing, Any], str]
     best_for: str
     example: Dict[str, Any]
+    simpler: Optional[str] = None  # the type to try once when this one can't be built; None goes straight to text
+    rule: str = ""                 # what its validators check beyond the limits
 
 
 _i = lambda label, note=None: {"label": label, **({"note": note} if note else {})}
 
+WORKED_EXAMPLE = "worked_example"
 CATALOGUE: Dict[str, Entry] = {
-    "flow": Entry(Flow, _flow, "steps in order, a pipeline, a split or merge, a repeating loop", {
+    "flow": Entry(Flow, _flow, "steps in order that happen once: a pipeline, a split or a merge (for steps that repeat, use cycle)", {
         "stages": [[_i("Photo", "pixels in")], [_i("Training set", "updates weights"), _i("Validation set", "only measures")],
-                   [_i("Model", "scores each class")]], "loop": "repeat every epoch"}),
+                   [_i("Model", "scores each class")]]},
+        "hub", "each stage is a list of the boxes side by side in it; two neighbouring stages can't both hold more than one box"),
     "cycle": Entry(Cycle, _cycle, "a process that repeats, such as a training loop", {
-        "steps": [_i("Forward pass"), _i("Loss"), _i("Gradients"), _i("Update weights")], "centre": "One batch"}),
+        "steps": [_i("Forward pass"), _i("Loss"), _i("Gradients"), _i("Update weights")], "centre": "One batch"}, "hub"),
     "hub": Entry(Hub, _hub, "one idea and the parts or properties around it", {
-        "centre": "Tensor", "spokes": [_i("Shape"), _i("Data type"), _i("Device"), _i("Gradient")]}),
+        "centre": "Tensor", "spokes": [_i("Shape"), _i("Data type"), _i("Device"), _i("Gradient")]}, "before_after"),
     "timeline": Entry(Timeline, _timeline, "history, or stages with a time or order label", {
         "events": [{"when": "First", "label": "Collect", "note": "photos and labels"}, {"when": "Next", "label": "Train"},
-                   {"when": "Last", "label": "Test", "note": "on unseen photos"}]}),
+                   {"when": "Last", "label": "Test", "note": "on unseen photos"}]}, "flow"),
     "tree": Entry(Tree, _tree, "a decision with outcomes, or a family of concepts", {
         "root": "Is validation loss rising?", "branches": [
             {"label": "Overfitting", "when": "yes", "children": [{"label": "Stop early"}, {"label": "Add data"}]},
-            {"label": "Keep training", "when": "no"}]}),
+            {"label": "Keep training", "when": "no"}]}, "hub", "at most 8 end points in total"),
     "network": Entry(Network, _network, "neural network layers and their sizes", {
         "layers": [{"label": "Input", "units": 784}, {"label": "Hidden", "units": 32, "activation": "ReLU"},
-                   {"label": "Output", "units": 10, "activation": "softmax"}]}),
+                   {"label": "Output", "units": 10, "activation": "softmax"}]}, "flow",
+        "the size is printed after the label, so leave it out of the label; activation only on a layer that really has one: "
+        "never the input, and softmax or none on a classifier output"),
     "levels": Entry(Levels, _levels, "layers of abstraction, a hierarchy, or ideas that build on each other", {
-        "levels": [_i("Objects", "a whole cat"), _i("Shapes", "corners and curves"), _i("Edges", "light meets dark")],
-        "shape": "pyramid"}),
+        "levels": [_i("Edges", "light meets dark"), _i("Shapes", "corners and curves"), _i("Objects", "a whole cat")],
+        "shape": "pyramid"}, "flow", "list the foundation first; it is drawn at the bottom, and later levels stand on it"),
     "array": Entry(Array, _array, "array contents: indexing, slicing, reshaping, arithmetic, broadcasting, masks", {
         "grids": [{"label": "arr", "cells": [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"]],
                    "highlight": {"rows": [0, 2], "cols": [1, 3]}},
-                  {"label": "arr[0:2, 1:3]", "cells": [["2", "3"], ["5", "6"]]}], "joins": ["→"]}),
+                  {"label": "arr[0:2, 1:3]", "cells": [["2", "3"], ["5", "6"]]}], "joins": ["→"]},
+        "table", "highlight rows and cols are Python ranges, so [0, 1] is row 0 alone, and they count within their own "
+                 "grid: leave highlight out of a slice's result; joins has one sign between each pair of "
+                 "grids; every cell is a value, never a description; sums and slices are recalculated and must be right"),
     "convolution": Entry(Convolution, _convolution, "how a kernel slides over an image; the output is calculated for you", {
         "cells": [[0, 0, 9, 9], [0, 0, 9, 9], [0, 0, 9, 9], [0, 0, 9, 9]], "kernel": [[-1, 0, 1], [-1, 0, 1], [-1, 0, 1]],
-        "at": [0, 0]}),
+        "at": [0, 0]}, "flow", "the kernel is square; `at` is the output cell to highlight, as [row, column] from 0"),
     "pixels": Entry(Pixels, _pixels, "a real photo from this run next to its brightness numbers: an image is a grid of numbers", {
         "artifact": "<one of the ARTIFACT IDS>", "size": 8}),
-    "patches": Entry(Patches, _patches, "a real photo from this run cut into the patches a Vision Transformer reads", {
-        "artifact": "<one of the ARTIFACT IDS>", "per_side": 4, "note": "Each patch becomes one token, like a word in a sentence."}),
+    "patches": Entry(Patches, _patches, "only for a model that reads patches (a Vision Transformer): a real photo cut into its patches. Array slicing uses array", {
+        "artifact": "<one of the ARTIFACT IDS>", "per_side": 4}),
     "tensor": Entry(Tensor, _tensor, "tensor shapes and how they change: rank, channels, batches, axis order", {
         "shapes": [{"label": "Image as loaded", "dims": [{"name": "H", "size": 28}, {"name": "W", "size": 28}, {"name": "C", "size": 3}]},
                    {"label": "A batch", "dims": [{"name": "N"}, {"name": "C", "size": 3}, {"name": "H", "size": 28},
-                                                {"name": "W", "size": 28}]}]}),
+                                                {"name": "W", "size": 28}]}]}, "table"),
     "curves": Entry(Curves, _curves, "the typical shape of a relationship: loss curves, activation functions, trade-offs", {
         "x_label": "Epoch", "y_label": "Loss", "series": [{"label": "Training", "shape": "falling_to_plateau"},
                                                           {"label": "Validation", "shape": "falling_then_rising"}],
@@ -974,31 +1178,43 @@ CATALOGUE: Dict[str, Entry] = {
     "scatter": Entry(Scatter, _scatter, "classes, clusters, embeddings, or a decision boundary", {
         "x_label": "Feature one", "y_label": "Feature two", "groups": [
             {"label": "Class A", "place": "bottom_left"}, {"label": "Class B", "place": "top_right", "spread": "loose"}],
-        "boundary": "straight"}),
+        "boundary": "straight"}, "hub", "each group needs its own place"),
     "bars": Entry(Bars, _bars, "comparing rough sizes without real numbers, such as class probabilities", {
         "measure": "Probability after softmax", "bars": [{"label": "Cat", "level": "low"},
                                                          {"label": "Dog", "level": "very_high", "highlight": True}]}),
     "venn": Entry(Venn, _venn, "what two things share, such as mask overlap (IoU)", {
-        "left": "Predicted mask", "right": "True mask", "overlap": "Agreed area", "note": "IoU = overlap / total area covered"}),
+        "left": "Predicted mask", "right": "True mask", "overlap": "Agreed area", "note": "IoU = overlap / total area covered"}, "hub"),
     "quadrant": Entry(Quadrant, _quadrant, "two yes/no questions crossed, such as true and false positives", {
         "columns": ["Predicted yes", "Predicted no"], "rows": ["Really yes", "Really no"],
         "cells": [[_i("True positive", "caught it"), _i("False negative", "missed it")],
-                  [_i("False positive", "false alarm"), _i("True negative", "correctly cleared")]]}),
+                  [_i("False positive", "false alarm"), _i("True negative", "correctly cleared")]]}, "table"),
     "table": Entry(Table, _table, "comparing options against the same criteria", {
         "header": ["Question", "NumPy array", "PyTorch tensor"], "rows": [["Runs on", "CPU", "CPU or GPU"],
-                                                                  ["Gradients", "no", "yes"]]}),
+                                                                  ["Gradients", "no", "yes"]]}, "before_after",
+        "every row has as many cells as the header"),
     "before_after": Entry(BeforeAfter, _before_after, "what one step changes, or a naive way against a better way", {
         "before": {"label": "Raw pixels", "points": ["Values from 0 to 255", "Bright photos dominate"]},
-        "after": {"label": "Normalized", "points": ["Values from 0 to 1", "Photos compare fairly"]}, "change": "Normalize"}),
+        "after": {"label": "Normalized", "points": ["Values from 0 to 1", "Photos compare fairly"]}, "change": "Normalize"}, "table"),
     "equation": Entry(Equation, _equation, "a formula with each symbol explained", {
         "formula": "output = ReLU(W x + b)", "terms": [{"symbol": "W", "meaning": "weights the network learns"},
                                                        {"symbol": "x", "meaning": "the input values"},
-                                                       {"symbol": "b", "meaning": "a learned offset"}]}),
+                                                       {"symbol": "b", "meaning": "a learned offset"}]}, "table"),
+    # Its simpler type is itself: one fresh try, because a plain table would leave its sums unchecked
+    WORKED_EXAMPLE: Entry(WorkedExample, _worked_example, "a small case solved step by step with numbers, or a decision worked "
+                          "through in words", {
+        "given": "weight 0.50, gradient 0.20, learning rate 0.1",
+        "steps": [{"text": "Multiply the learning rate by the gradient", "calc": "0.1 * 0.20", "result": "0.02"},
+                  {"text": "Take that away from the weight", "calc": "0.50 - 0.02", "result": "0.48"}],
+        "result": "the new weight is 0.48",
+        "try_it": {"question": "What if the gradient were 0.40?", "calc": "0.50 - 0.1 * 0.40", "answer": "0.46"}},
+        "worked_example", "calc is plain arithmetic (+ - * / ** and " + ", ".join(_FUNCTIONS) + ") and result is only the number it "
+        "gives; both are recalculated and must be right; every number used comes from given, the step's text or an earlier "
+        "result; a step without arithmetic has no calc and no result"),
 }
 ARTIFACT_TYPES = frozenset({"pixels", "patches"})
 # Their numbers are a worked example or are calculated here; every other type's must come from the lesson plan
-_FREE_NUMBERS = frozenset({"array", "convolution", "pixels", "patches"})
-_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+_FREE_NUMBERS = frozenset({"array", "convolution", "pixels", "patches", WORKED_EXAMPLE})
+_NUMBER = re.compile(r"(?<![A-Za-z_\d.])\d+(?:\.\d+)?")  # not the 32 of float32 or the 50 of ResNet50
 
 
 def catalogue_text() -> str:
@@ -1009,9 +1225,20 @@ def unplanned_numbers(kind: str, spec: BaseModel, plan_text: str) -> List[str]:
     """Numbers above 10 in the diagram that the slide's plan never mentions: likely invented."""
     if kind in _FREE_NUMBERS:
         return []
-    find = lambda text: {float(n) for n in _NUMBER.findall(re.sub(r"(?<=\d),(?=\d{3})", "", text))}
-    known = find(plan_text)
-    return [f"{n:g}" for n in sorted(find(spec.model_dump_json()) - known) if n > 10 or n != int(n)]
+    return unknown_numbers(spec.model_dump_json(), plan_text)
+
+
+def unknown_numbers(text: str, source: str) -> List[str]:
+    """Numbers in `text` that `source` never mentions, apart from whole numbers up to 10: likely invented."""
+    return _unexplained(_numbers_in(text), _numbers_in(source))
+
+
+def leaf_guide(kind: str) -> str:
+    """The prompt's description of one type's `spec`: an example, every limit and any extra rule."""
+    entry = CATALOGUE[kind]
+    leaf = {"kind": "diagram", "id": "main_diagram", "weight": 3, "spec": entry.example}
+    return (f"Example of the leaf (its shape only; never copy its words):\n  {json.dumps(leaf, ensure_ascii=False)}\n"
+            f"  Limits of spec: {limits_text(entry.spec)}" + (f"\n  Also: {entry.rule}." if entry.rule else ""))
 
 
 def draw(kind: str, spec: BaseModel, w: float, h: float, registry: Any) -> Tuple[Drawing, str]:

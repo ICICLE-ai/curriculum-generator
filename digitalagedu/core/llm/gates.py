@@ -6,6 +6,8 @@ A later phase lets each gate that proves accurate request one repair. A gate's o
     G2 tests     after QA           every component and objective tested; no run-bookkeeping or structure-only tests
     G3 scaffold  after starter code the step-by-step TODO check: student work unlocks the tests gradually
     G4 numbers   after lesson plan  slide numbers match the run's telemetry; no impossible metrics
+    G5 slides    after the deck     slides that were split, left without their diagram, dropped, faulty or unreviewed, and
+                                       false statements the fact check found
 """
 import ast
 import math
@@ -126,7 +128,7 @@ def _structural_assert(node: ast.Assert) -> bool:
 
 def tests_gate(test_code: str, formulation: Any) -> List[Dict[str, str]]:
     """The QA test file: every contract component called, every objective named by a test's docstring
-    ("Objective <i>:"), no asserts on run bookkeeping, no test whose asserts all check only structure."""
+    ("Objective <i>:"), no contract component redefined in the test file, no asserts on run bookkeeping, no test whose asserts all check only structure."""
     try:
         tree = ast.parse(test_code)
     except SyntaxError as err:
@@ -138,6 +140,11 @@ def tests_gate(test_code: str, formulation: Any) -> List[Dict[str, str]]:
     if untested:
         out.append(_finding("G2", "untested_components", f"{len(untested)} of {len(components)} contract components "
                             f"are never called by a test: {', '.join(untested)}"))
+
+    copied = [n.name for n in tree.body if isinstance(n, (ast.ClassDef, ast.FunctionDef)) and n.name in components]
+    if copied:
+        out.append(_finding("G2", "redefines_solution", f"the test file defines its own {', '.join(copied)}, so its tests "
+                            "check that copy, not the solution"))
 
     tests = _test_functions(tree)
     named = {int(i) for t in tests for i in re.findall(r"Objective\s+(\d+)", ast.get_docstring(t) or "")}

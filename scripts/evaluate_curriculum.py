@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from digitalagedu.core.config import load_config
+from digitalagedu.core.eval.judge import SAMPLES
 from digitalagedu.core.eval.run import evaluate_run
 from digitalagedu.core.llm.ai_setup import configure_model_slots, get_instructor_client
 
@@ -22,7 +23,8 @@ def main():
     parser.add_argument("--budget-minutes", type=float, default=None, help="Stop starting new weeks after this")
     parser.add_argument("--model", help="Override execution.llm_models.judge")
     parser.add_argument("--scoring", choices=["integer", "geval"], default="integer",
-                        help="integer: one call, whole scores. geval: one call per dimension, probability-weighted")
+                        help="integer: all scores in one call. geval: one call per score, with fixed steps")
+    parser.add_argument("--samples", type=int, default=SAMPLES, help="Judge replies averaged into each score")
     parser.add_argument("--from-run", help="A finished job's directory: its Phase 1 outputs and finished weeks are "
                                            "copied into the current directory first (the Tapis evaluation job)")
     args = parser.parse_args()
@@ -38,7 +40,7 @@ def main():
     configure_model_slots(dict(execution.llm_concurrency or {}))
     client = get_instructor_client(base_url=execution.llm_base_url)
     evaluate_run(os.path.join(run_dir, "exercises"), run_dir, config, client, args.model or execution.llm_models.judge,
-                 budget_minutes=args.budget_minutes, repeat=args.repeat, scoring=args.scoring)
+                 budget_minutes=args.budget_minutes, repeat=args.repeat, scoring=args.scoring, samples=args.samples)
 
 
 if __name__ == "__main__":

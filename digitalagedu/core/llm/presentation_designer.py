@@ -11,6 +11,7 @@ from typing import Dict, Any, List, Optional
 from pptx import Presentation
 from pptx.util import Inches
 
+from instructor.exceptions import IncompleteOutputException
 from digitalagedu.core.config import LLMModels
 from digitalagedu.core import timing
 from digitalagedu.core.llm import gates, slide_kit
@@ -26,8 +27,10 @@ from digitalagedu.core.llm.presentation_prompts import (
     overlong_texts,
     get_text,
     set_text,
-    ShortenedTexts,
+    shortened_texts,
     SHORTEN_SYSTEM,
+    SplitSlide,
+    SPLIT_SYSTEM,
     build_shorten_prompt,
 )
 from digitalagedu.core.llm.slide_render import render_deck_pngs
@@ -35,8 +38,10 @@ from digitalagedu.core.llm.slides.checks import check_slide
 from digitalagedu.core.llm.slides.engine import layout
 from digitalagedu.core.llm.slides.registry import ArtifactRegistry
 from digitalagedu.core.llm.slides.render import compose_slide, render
+from digitalagedu.core.llm.slides.diagrams import CATALOGUE
 from digitalagedu.core.llm.slides.repair import (
-    MAX_PATCH_ROUNDS, ComposedReview, Patch, ReviewRecord, apply_patch, composed_review_messages, keep_best,
+    MAX_PATCH_ROUNDS, ComposedReview, FactCheck, Mistake, Patch, ReviewRecord, apply_patch, composed_review_messages,
+    fact_check_messages, keep_best,
     needs_review, png_sha256, repair_request)
 from digitalagedu.core.writer import retry_eio
 
@@ -44,6 +49,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = ["PresentationDesigner", "ConceptVisualSpec", "LessonPlan", "LessonSlide"]
 
+SHORTEN_BATCH = 15  # texts per rewrite call: 63 and 33 in one call ran out of tokens, and all stayed long (f29fcdf6)
 SLIDE_WORKERS = 4  # slides built and reviewed at once; ai_setup.MODEL_SLOTS caps the requests each model gets
 
 
@@ -79,14 +85,23 @@ class PresentationDesigner:
     """
 
     def __init__(self, client: Any = None, model_name: Optional[str] = None,
-                 reviewer_model: Optional[str] = None, plan_model: Optional[str] = None):
+                 reviewer_model: Optional[str] = None, plan_model: Optional[str] = None, fact_model: Optional[str] = None):
         self.client = client  # instructor client: lesson plan, slide trees, patches and reviews
         self._registry: Optional[ArtifactRegistry] = None  # set per deck by generate_presentation_deck
         self.model_name = model_name or LLMModels().slides
         self.reviewer_model = reviewer_model or LLMModels().slide_reviewer  # must accept images
         self.plan_model = plan_model or LLMModels().planner
+        self.fact_model = fact_model  # None skips the fact check
         self._accepted_shots: List[str] = []  # screenshots of this deck's accepted (or kept) slides
         self._shots_lock = threading.Lock()  # slides are built on parallel threads
+        self._problems: List[tuple] = []  # (plan slide number, check, message) for this deck's report
+
+    @property
+    def report(self) -> List[Dict[str, str]]:
+        """What a teacher should know about the last deck, in slide order: split, text-only, dropped, faulty and
+        unreviewed slides, and those with false statements. As gate findings (gates.py)."""
+        return [{"gate": "G5 slides", "check": check, "message": message}
+                for _, check, message in sorted(self._problems, key=lambda p: p[0])]
 
     def _plan_lesson(
         self,
@@ -129,17 +144,19 @@ class PresentationDesigner:
         return plan
 
     def _shorten_texts(self, plan: LessonPlan) -> None:
-        """Rewrites planned texts longer than their limits in one call. Never cuts them: a text the call leaves
-        too long (or a failed call) stays whole."""
+        """Rewrites planned texts longer than their limits, SHORTEN_BATCH per call. Never cuts them: a text the call
+        leaves too long (or a failed call) stays whole."""
         found = overlong_texts(plan)
-        if not found:
-            return
+        for start in range(0, len(found), SHORTEN_BATCH):
+            self._shorten_batch(found[start:start + SHORTEN_BATCH])
+
+    def _shorten_batch(self, found: List[tuple]) -> None:
         items = [(get_text(owner, field, i), limit) for owner, field, i, limit in found]
         started = time.monotonic()
         try:
             with timing.stage("shorten", texts=len(found)):
                 reply = self.client.chat.completions.create(
-                    model=self.plan_model, response_model=ShortenedTexts, max_retries=1, max_tokens=32768,
+                    model=self.plan_model, response_model=shortened_texts(len(found)), max_retries=1, max_tokens=32768,
                     messages=[{"role": "system", "content": SHORTEN_SYSTEM}, {"role": "user", "content": build_shorten_prompt(items)}],
                     **llm_kwargs(self.plan_model),
                 )
@@ -190,23 +207,62 @@ class PresentationDesigner:
         with timing.stage("slide", slide=idx, section=spec.section):
             return self._compose_planned_slide(output_path, plan, idx, spec, solution_code, trace)
 
+    def _split(self, spec: LessonSlide) -> List[LessonSlide]:
+        """The slide's content as two planned slides, with the original's place in the lesson."""
+        reply = self.client.chat.completions.create(
+            model=self.model_name, response_model=SplitSlide, max_retries=2,
+            messages=[{"role": "system", "content": SPLIT_SYSTEM}, {"role": "user", "content": spec.model_dump_json(indent=2)}],
+            **llm_kwargs(self.model_name))
+        fixed = {"section": spec.section, "method": spec.method}
+        return [s.model_copy(update={**fixed, "code_function": s.code_function and spec.code_function}) for s in reply.slides]
+
     def _compose_planned_slide(self, output_path: str, plan: LessonPlan, idx: int, spec: LessonSlide,
                                solution_code: str, trace) -> List[Dict[str, Any]]:
+        """The planned slide, or two slides sharing its content when it can't be laid out as one."""
+        try:
+            return self._compose_one(output_path, plan, idx, spec, solution_code, trace)
+        except Exception as err:
+            log_llm(f"Slide {idx} ('{spec.title}') doesn't fit, splitting it in two: {str(err)[:300]}")
+            try:
+                halves = self._split(spec)
+            except Exception as split_err:
+                log_llm(f"Slide {idx} could not be split: {str(split_err)[:300]}")
+                raise err
+        kept = []
+        for part, half in zip("ab", halves):
+            try:
+                kept += self._compose_one(output_path, plan, idx, half, solution_code, trace, part)
+            except Exception as err:
+                log_llm(f"Slide {idx}{part} dropped: {str(err)[:300]}")
+                self._problems.append((idx, "dropped", f"'{half.title}' is missing: half of planned slide '{spec.title}', "
+                                                       "which didn't fit on one slide."))
+        if not kept:
+            self._problems = [p for p in self._problems if p[0] != idx]  # the caller reports the whole slide
+            raise RuntimeError(f"neither half of '{spec.title}' could be laid out")
+        if len(kept) == 2:
+            self._problems.append((idx, "split", f"'{spec.title}' was split into '{halves[0].title}' and '{halves[1].title}'."))
+        return kept
+
+    def _compose_one(self, output_path: str, plan: LessonPlan, idx: int, spec: LessonSlide,
+                     solution_code: str, trace, part: str = "") -> List[Dict[str, Any]]:
         """The model returns a layout tree that core/llm/slides lays out, renders and checks; hard findings go
         straight to a patch, otherwise the reviewer judges the render, for at most MAX_PATCH_ROUNDS patches. The best
         version is kept as its tree and re-rendered on replay, and it never ships on a review of a different render."""
-        label = f"Slide {idx} ('{spec.title}')"
+        label = f"Slide {idx}{part} ('{spec.title}')"
         logger.info(f"Composing plan slide {idx}/{len(plan.slides)} [{spec.section}]: '{spec.title}'...")
-        scratch = SimpleNamespace(prs=new_deck(), output_path=output_path, asset_subdir=f"s{idx}")
+        scratch = SimpleNamespace(prs=new_deck(), output_path=output_path, asset_subdir=f"s{idx}{part}")
         tree, _, findings = compose_slide(self.client, self.model_name, self._registry, spec, plan, solution_code,
                                           scratch.prs, trace)
         records: List[ReviewRecord] = []
         versions: List[Dict[str, Any]] = []
+        refused = ""  # why the last patch was refused; the slide is then unchanged and needs no new review
         for round_no in range(MAX_PATCH_ROUNDS + 1):
-            review, shot = (None, None) if findings else self._review_composed(scratch, label, spec, tree, records, trace)
-            versions.append({"tree": tree, "findings": findings, "review": review, "shot": shot})
-            log_llm(f"{label} round {round_no}: {len(findings)} hard findings, "
-                    + ("not reviewed" if review is None else f"{sum(i.blocking for i in review.issues)} blocking issues"))
+            if not refused:
+                review, shot = (None, None) if findings else self._review_composed(scratch, label, spec, tree, records, trace)
+                versions.append({"tree": tree, "findings": findings, "review": review, "shot": shot})
+                blocking = [i.problem for i in review.issues if i.blocking] if review else []
+                log_llm(f"{label} round {round_no}: {len(findings)} hard findings, "
+                        + ("not reviewed" if review is None else f"{len(blocking)} blocking issues: {' | '.join(blocking)[:600]}"))
             if (not findings and (review is None or not any(i.blocking for i in review.issues))) \
                     or round_no == MAX_PATCH_ROUNDS:
                 break
@@ -214,7 +270,7 @@ class PresentationDesigner:
                 patch = self.client.chat.completions.create(
                     model=self.model_name, response_model=Patch, max_retries=2,
                     messages=[{"role": "system", "content": "You repair slide layout trees with small patches."},
-                              {"role": "user", "content": repair_request(tree, findings, review)}],
+                              {"role": "user", "content": repair_request(tree, findings, review) + refused}],
                     **llm_kwargs(self.model_name))
                 patched = apply_patch(tree, patch, type(tree))
                 placed = layout(patched, self._registry, solution_code=solution_code)
@@ -222,24 +278,84 @@ class PresentationDesigner:
                     raise ValueError("; ".join(f"{p.node_id}: {p.reason}" for p in placed.problems))
             except Exception as err:  # a rejected patch costs the round, never the slide
                 log_llm(f"{label} patch rejected: {str(err)[:300]}")
+                refused = f"\n\nYour last patch was refused, so return a different one: {str(err)[:800]}"
                 if trace is not None:
                     trace.add_activity("slide_patch", "slide_builder", label=label, accepted=False, error=str(err)[:500])
                 continue
             if trace is not None:
                 trace.add_activity("slide_patch", "slide_builder", label=label, accepted=True,
                                    ops=[op.model_dump() for op in patch.ops])
-            tree = patched
+            tree, refused = patched, ""
             findings = check_slide(render(scratch.prs, placed, tree, self._registry, solution_code),
                                    self._registry, placed)
         best = keep_best(versions)
         # Hash-bound gate: a kept render whose review failed is reviewed once more before it ships
         if best["shot"] and needs_review(best["shot"], records):
             render(scratch.prs, layout(best["tree"], self._registry, solution_code=solution_code), best["tree"], self._registry, solution_code)
-            self._review_composed(scratch, label, spec, best["tree"], records, trace)
+            best["review"] = self._review_composed(scratch, label, spec, best["tree"], records, trace)[0]
+        if self.fact_model and self.client is not None:
+            best = self._fix_facts(scratch, label, idx, spec, best, solution_code, records, trace)
+        blocking = [i.problem for i in best["review"].issues if i.blocking] if best["review"] else []
+        if best["findings"] or blocking:
+            faults = [f"{f.rule} ({f.target})" for f in best["findings"]] + blocking
+            self._problems.append((idx, "kept_with_faults", f"'{spec.title}' still has: " + "; ".join(faults)[:400]))
+        elif best["review"] is None:
+            self._problems.append((idx, "unreviewed", f"'{spec.title}' was never checked by the AI reviewer."))
+        if spec.visual.kind in CATALOGUE and '"kind":"diagram"' not in best["tree"].model_dump_json():
+            self._problems.append((idx, "text_only", f"'{spec.title}' has no diagram: the planned {spec.visual.kind} could not be drawn."))
         if best["findings"]:
             logger.warning(f"{label}: kept with {len(best['findings'])} hard findings after {MAX_PATCH_ROUNDS} patch "
                            "rounds: " + " | ".join(f"{f.rule} {f.target}" for f in best["findings"])[:400])
-        return [{"tree": best["tree"], "notes": best["tree"].notes or spec.speaker_notes}]
+        return [{"tree": best["tree"], "notes": best["tree"].notes}]
+
+    def _mistakes(self, label: str, tree, solution_code: str, trace) -> Optional[List[Mistake]]:
+        """False statements on the slide or in its notes, according to `fact_model`; None when the check fails."""
+        try:
+            with timing.stage("fact_check"):
+                found = self.client.chat.completions.create(
+                    model=self.fact_model, response_model=FactCheck, max_retries=1, max_tokens=16384,
+                    messages=fact_check_messages(tree, solution_code), **llm_kwargs(self.fact_model)).mistakes
+        except Exception as err:
+            logger.warning(f"Fact check failed for {label}: {err}")
+            return None
+        log_llm(f"{label} fact check: {len(found)} mistakes" + "".join(f" | {m.quote[:100]} => {m.correction[:160]}" for m in found))
+        if trace is not None:
+            trace.add_activity("fact_check", "fact_checker", label=label, model=self.fact_model, mistakes=[m.model_dump() for m in found])
+        return found
+
+    def _fix_facts(self, scratch, label: str, idx: int, spec: LessonSlide, best: Dict[str, Any], solution_code: str,
+                   records: List, trace) -> Dict[str, Any]:
+        """`best` with its false statements corrected in one patch, then checked again; what is still wrong goes in the
+        report. A correction that can't be drawn leaves the slide as it was."""
+        mistakes = self._mistakes(label, best["tree"], solution_code, trace)
+        if mistakes:
+            tree = best["tree"]
+            try:
+                patch = self.client.chat.completions.create(
+                    model=self.model_name, response_model=Patch, max_retries=2,
+                    messages=[{"role": "system", "content": "You repair slide layout trees with small patches."},
+                              {"role": "user", "content": repair_request(tree, [], None, mistakes)}],
+                    **llm_kwargs(self.model_name))
+                patched = apply_patch(tree, patch, type(tree))
+                placed = layout(patched, self._registry, solution_code=solution_code)
+                if placed.problems:
+                    raise ValueError("; ".join(f"{p.node_id}: {p.reason}" for p in placed.problems))
+                findings = check_slide(render(scratch.prs, placed, patched, self._registry, solution_code), self._registry, placed)
+                if len(findings) > len(best["findings"]):
+                    raise ValueError("; ".join(f"{f.rule} {f.target}" for f in findings))
+            except Exception as err:
+                log_llm(f"{label} fact correction rejected: {str(err)[:300]}")
+            else:
+                best = {**best, "tree": patched, "findings": findings}
+                if (patched.title, patched.root) != (tree.title, tree.root):  # the notes aren't in the picture
+                    best["review"], best["shot"] = self._review_composed(scratch, label, spec, patched, records, trace)
+                mistakes = self._mistakes(label, patched, solution_code, trace)
+        if mistakes is None:
+            self._problems.append((idx, "facts_unchecked", f"The fact check of '{spec.title}' failed."))
+        elif mistakes:
+            self._problems.append((idx, "wrong_facts", f"'{spec.title}' or its notes may say something false: "
+                                   + "; ".join(f"\"{m.quote}\" ({m.correction})" for m in mistakes)[:600]))
+        return best
 
     def _review_composed(self, scratch, label: str, spec: LessonSlide, tree, records: List, trace) -> tuple:
         """The reviewer's node-tagged verdict on the scratch deck's newest slide, stored with the hash of the
@@ -250,11 +366,20 @@ class PresentationDesigner:
             return None, None
         try:
             with timing.stage("review"):
-                review = self.client.chat.completions.create(
-                    model=self.reviewer_model, response_model=ComposedReview, max_retries=2, max_tokens=8192,
-                    messages=composed_review_messages(label, spec.teaching_point, image_url(shot),
-                                                      [image_url(p) for p in self._recent_shots()], tree, self._registry),
-                    **llm_kwargs(self.reviewer_model))
+                messages = composed_review_messages(label, spec.teaching_point, image_url(shot),
+                                                    [image_url(p) for p in self._recent_shots()], tree, self._registry)
+                # A review takes about 2,000 tokens; one that reaches the limit is repeating itself, and more room only made
+                # it slower (8 reviews at 16,384), so it is asked again with some randomness
+                for sampling in ({}, {"temperature": 0.7}):
+                    try:
+                        review = self.client.chat.completions.create(
+                            model=self.reviewer_model, response_model=ComposedReview, max_retries=2, max_tokens=8192,
+                            messages=messages, **sampling, **llm_kwargs(self.reviewer_model))
+                        break
+                    except IncompleteOutputException:
+                        if sampling:
+                            raise
+                        log_llm(f"{label}: the review ran past its limit, asking again")
         except Exception as err:
             logger.warning(f"Slide review failed for {label}, keeping the slide: {err}")
             return None, shot
@@ -310,11 +435,14 @@ class PresentationDesigner:
                 trace.relate("wasDerivedFrom", generatedEntity=plan_entity, usedEntity=trace.latest["solution"])
 
         self._accepted_shots = []
+        self._problems = []
         self._registry = registry if registry is not None else ArtifactRegistry()
         prs = new_deck()
 
         logger.info(f"[Slide 1] Building Title & Domain Motivation Slide for '{plan.deck_title}'...")
-        slide_kit.add_title_slide(prs, title=plan.deck_title, subtitle=f"{plan.domain_subtitle} — Week {module.week}")
+        slide_kit.add_title_slide(prs, title=plan.deck_title, subtitle=plan.domain_subtitle if f"Week {module.week}" in plan.domain_subtitle
+                                  else f"{plan.domain_subtitle} — Week {module.week}",
+                                  objectives=problem_formulation.learning_objectives or module.learning_outcomes)
         # Each slide is composed and reviewed in its own scratch deck on a worker thread (capped per model by
         # ai_setup.MODEL_SLOTS), then rendered here in plan order, so the slowest slide never holds up the rest
         built = 0
@@ -335,8 +463,10 @@ class PresentationDesigner:
                     # One bad slide used to fail the whole week, whose code was already verified and saved
                     timing.mark("slide_skipped", slide=idx)
                     logger.warning(f"Skipping plan slide {idx}: {err}")
+                    self._problems.append((idx, "dropped", f"'{plan.slides[idx - 1].title}' is missing: it could not be built."))
                     drop_slides_from(prs, count)  # a half-replayed slide
 
+        gates.run_gate("G5 slides", lambda: self.report, trace)
         if built < len(plan.slides) / 2:
             raise RuntimeError(f"Only {built} of {len(plan.slides)} planned slides could be built for '{plan.deck_title}'.")
         logger.info(f"[Slide {len(prs.slides) + 1}] Adding Takeaways Slide...")

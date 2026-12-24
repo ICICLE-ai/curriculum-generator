@@ -1,6 +1,6 @@
 import type { CurriculumModule, CurriculumResource } from '../presets';
 
-type LlmRole = 'planner' | 'coder' | 'arbiter' | 'slides' | 'slide_reviewer' | 'judge';
+type LlmRole = 'planner' | 'coder' | 'arbiter' | 'slides' | 'slide_reviewer' | 'fact_checker' | 'judge';
 type LlmModels = Record<LlmRole, string>;
 
 // Mirrors LLMModels in digitalagedu/core/config.py; only roles that differ are written to the YAML
@@ -10,6 +10,7 @@ export const DEFAULT_LLM_MODELS: LlmModels = {
   arbiter: 'deepseek-v4-flash',
   slides: 'deepseek-v4-flash',
   slide_reviewer: 'gemma',
+  fact_checker: 'glm-5',
   judge: 'minimax',
 };
 

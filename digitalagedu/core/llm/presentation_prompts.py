@@ -1,12 +1,12 @@
 import ast
 import difflib
 import re
-from typing import Dict, Any, List, Optional, Literal, Tuple
+from typing import Type, Dict, Any, List, Optional, Literal, Tuple
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from digitalagedu.core.llm.schemas import Module, ProblemStatementSchema
 from digitalagedu.core.llm.context import educator_requests_block
-from digitalagedu.core.llm.slides.diagrams import CATALOGUE, catalogue_text
+from digitalagedu.core.llm.slides.diagrams import CATALOGUE, WORKED_EXAMPLE, catalogue_text
 from digitalagedu.core.llm.telemetry import build_telemetry_prompt_summary, format_milestone_subsystems
 
 
@@ -24,7 +24,8 @@ class ConceptVisualSpec(BaseModel):
     visual_idea: str = Field(
         ...,
         description="What it shows, concretely: the boxes, layers, cells or curves and their labels, or which run image and why. "
-                    "Write out every number the diagram needs, e.g. '784 inputs, 32 hidden units, 10 outputs'."
+                    "Write out every number the diagram needs, e.g. '784 inputs, 32 hidden units, 10 outputs'. For a "
+                    "worked_example: the small case, its numbers, each step and the result."
     )
 
 
@@ -32,7 +33,7 @@ class ConceptVisualSpec(BaseModel):
 # whole plan and broke something else, run f73310e1) nor cut ('…' hid half-sentences, run ee09eaac): one follow-up call
 # shortens it (see overlong_texts), and slide_kit grows any box that still overflows. Limits are asked for in words,
 # which the planner keeps to far better than character counts (it wrote 450-650 characters for 320).
-TEXT_LIMITS = {"title": 65, "explanation": 230, "on_slide_text": 80, "label": 30, "context": 40}
+TEXT_LIMITS = {"title": 65, "explanation": 230, "on_slide_text": 80, "label": 30, "context": 40, "takeaways": 160}
 
 
 class EvidenceItem(BaseModel):
@@ -103,7 +104,7 @@ class LessonSlide(BaseModel):
         min_length=1,
         max_length=3,
         description="1 to 3 short key points of at most 12 words each, shown with the explanation. No paragraphs; "
-                    "the full detail goes in `speaker_notes`."
+                    "the full detail goes in `student_notes`."
     )
     visual: ConceptVisualSpec = Field(
         ...,
@@ -120,9 +121,15 @@ class LessonSlide(BaseModel):
         description="Application slides only: a function/class in the verified reference solution (one of the listed names) "
                     "whose code the slide shows. None on every other slide."
     )
-    speaker_notes: str = Field(
+    student_notes: str = Field(
         ...,
-        description="4 to 8 sentences the teacher says over this slide: the full explanation the slide text leaves out."
+        description="4 to 6 sentences that speak to a student working alone ('you'): the full explanation the slide text "
+                    "leaves out. No instructions to a teacher."
+    )
+    teacher_tip: str = Field(
+        ...,
+        description="1 or 2 sentences for a teacher who is not an expert, e.g. a question to ask or a common mistake. "
+                    "Never gives away an exercise answer."
     )
 
 
@@ -146,7 +153,7 @@ class LessonPlan(BaseModel):
         max_length=16,
         description="10 to 16 slides in teaching order: goal, overview, at least 2 method slides per method, why, application."
     )
-    takeaways: List[str] = Field(..., min_length=2, max_length=4, description="2 to 4 points for the closing slide.")
+    takeaways: List[str] = Field(..., min_length=2, max_length=4, description="2 to 4 points for the closing slide, each one sentence of at most 160 characters.")
 
     @model_validator(mode="after")
     def _follows_the_lesson_flow(self) -> "LessonPlan":
@@ -192,13 +199,17 @@ class LessonPlan(BaseModel):
         coded = [s.title for s in self.slides if s.code_function and s.section != "application"]
         if coded:
             problems.append(f"only application slides may set `code_function`; remove it from {coded}")
-        drawn = lambda s: s.visual.kind in CATALOGUE
+        drawn = lambda s: s.visual.kind in CATALOGUE and s.visual.kind != WORKED_EXAMPLE
         plain = [s.title for s in self.slides if s.section == "overview" and not drawn(s)]
         if plain:
             problems.append(f"overview slides need a diagram from the catalogue as `visual.kind`: {plain}")
         undrawn = [m for m in self.methods if counts[m] and not any(drawn(s) for s in method_slides if s.method == m)]
         if undrawn:
             problems.append(f"each method needs at least one slide whose `visual.kind` is a diagram: {undrawn}")
+        unworked = [m for m in self.methods if counts[m] and not any(s.visual.kind == WORKED_EXAMPLE for s in method_slides
+                                                                     if s.method == m)]
+        if unworked:
+            problems.append(f"each method needs one slide whose `visual.kind` is {WORKED_EXAMPLE}, besides its diagram: {unworked}")
         empty = [s.title for s in self.slides if s.visual.kind == "none" and s.section != "why"]
         if empty:
             problems.append(f"only 'why' slides may use visual kind 'none': {empty}")
@@ -221,8 +232,10 @@ TEACHING ORDER (each section is required, in this order):
    produce from them (the output and how success is measured). Students understand the problem before any method.
 2. overview (1 slide): Name the methods and how they connect, in plain language, before any detail.
 3. method (at least 2 slides per method, methods in the order they are used): Never use a method before explaining it.
-   First what it is (where it comes from, the core idea, an intuition), then how it works (inputs and outputs, the
-   mechanism, its key equation in plain text). Define every term a student may not know. No code and no run numbers.
+   First what it is and how it works (the core idea, inputs and outputs, the mechanism, its key equation in plain text),
+   drawn as a diagram. Then one worked example (`visual.kind` {WORKED_EXAMPLE}): a small case solved step by step, with made-up
+   numbers a student can follow by hand, or a decision worked through in words when the method has no arithmetic.
+   Define every term a student may not know. No code and no run numbers.
 4. why (1-2 slides): Why these methods are needed here: what a naive approach gets wrong for this domain problem.
 5. application (2-4 slides): How this run applied the methods to the domain: real results from the telemetry,
    artifacts, the verified code (`code_function`), and what the numbers mean for the domain.
@@ -231,7 +244,9 @@ RULES:
 - One idea per slide. Write for a student with no background in the method: each slide's `explanation` says in
   plain words what the idea is and why it matters, defining every technical term the first time it appears (e.g.
   'a Vision Transformer (ViT) cuts the image into small squares and lets each square look at all the others').
-  A student reading only the slide (explanation, key points, visual) must understand it; `speaker_notes` adds depth.
+  A student reading only the slide (explanation, key points, visual) must understand it; `student_notes` adds depth.
+- Students work alone: `student_notes` speaks to the student, `teacher_tip` to the teacher.
+- Write numbers as digits (255, 28 x 28), never spelled out.
 - `on_slide_text` holds a few short key points; never put unexplained jargon or bare numbers there.
 - Facts about methods must be correct; when unsure, say less rather than guess.
 - Numbers in `evidence` are copied verbatim from the PHASE 1 PIPELINE TELEMETRY. Never invent or round them differently.
@@ -239,6 +254,7 @@ RULES:
 - Every slide has a visual. Overview and method slides teach through a diagram from the catalogue below; goal and
   application slides show this run's images or a diagram. Use run_image on a method slide only when the image itself
   shows the method working (a mask, a heat map), never as decoration.
+- A slide that says an image is made of numbers shows them: use the pixels diagram, not photos alone.
 - Pick the type that shows the mechanism, not the easiest one, and vary the types across the deck.
 - `visual_idea` lists the exact labels and every number the diagram needs; numbers left out can't be drawn.
 
@@ -264,6 +280,7 @@ def overlong_texts(plan: LessonPlan) -> List[Tuple[Any, str, Optional[int], int]
         for e in s.evidence:
             check(e, "label")
             check(e, "context")
+    check(plan, "takeaways")
     return found
 
 
@@ -284,6 +301,21 @@ class ShortenedTexts(BaseModel):
     texts: List[str] = Field(..., description="Each input rewritten to fit its character limit, same order and count.")
 
 
+def shortened_texts(count: int) -> Type[ShortenedTexts]:
+    """ShortenedTexts holding exactly `count` texts: the model sometimes lists the input's numbers as texts of their own,
+    which put "2" on a closing slide (2026-12-24)."""
+    class RewrittenTexts(ShortenedTexts):
+        @field_validator("texts")
+        @classmethod
+        def _one_per_input(cls, texts: List[str]) -> List[str]:
+            texts = [t for t in texts if any(ch.isalpha() for ch in t)]
+            if len(texts) != count:
+                raise ValueError(f"return exactly {count} rewritten texts, without their numbers (got {len(texts)})")
+            return texts
+
+    return RewrittenTexts
+
+
 SHORTEN_SYSTEM = """You tighten slide text for a teaching deck. Rewrite each numbered text to fit its character limit:
 keep its meaning, its numbers and its technical terms, write complete sentences or phrases, and never end with '...'.
 Return exactly one text per input, in order."""
@@ -292,6 +324,17 @@ Return exactly one text per input, in order."""
 def build_shorten_prompt(items: List[Tuple[str, int]]) -> str:
     return "\n\n".join(f"{n}. (at most {limit} characters, now {len(text)})\n{text}"
                        for n, (text, limit) in enumerate(items, 1))
+
+
+class SplitSlide(BaseModel):
+    """One planned slide's content as two slides."""
+    slides: List[LessonSlide] = Field(..., min_length=2, max_length=2, description="The two slides, in teaching order.")
+
+
+SPLIT_SYSTEM = """One planned lecture slide holds more than fits. Split it into two slides, in teaching order.
+Each has its own title, teaching point, explanation, notes, teacher tip and visual, and makes sense by itself.
+Share the content out: nothing repeated, nothing lost, nothing new. Copy every number exactly. Give each slide fewer
+images, numbers and key points than the original had."""
 
 
 def solution_symbols(solution_code: str) -> List[str]:
@@ -385,11 +428,12 @@ Put a problem in `issues` only if it would hurt a student's understanding; every
 - more text than a short plain-language explanation and a few key points
 - jargon or symbols a beginner cannot understand from the slide itself (the slide must explain its own terms)
 - a factual error about the method or concept
-- the same layout as an earlier slide shown to you (give a concrete alternative)
+- the same layout as an earlier slide shown to you (give a concrete alternative); worked examples share one layout on
+  purpose, so never report theirs
 - a diagram that is wrong, or that does not show this slide's idea
 - a slide that does not teach its point
 A slide with only polish left is acceptable. Changes of taste go in `polish`, never in `issues`.
-Every issue must be a concrete, actionable fix."""
+Every issue must be a concrete, actionable fix. List at most 5, the most harmful first."""
 
 
 def build_slide_review_messages(slide_title: str, focus: str, new_slide_url: str, earlier_slide_urls: List[str]) -> List[Dict[str, Any]]:

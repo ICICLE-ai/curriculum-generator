@@ -144,7 +144,8 @@ def build_eval_cpu_payload(
         env=[
             {"key": "EVAL_FROM_DIR", "value": job_dir},
             {"key": "EVAL_SCRIPT", "value": "evaluate_curriculum"},
-            {"key": "EVAL_ARGS", "value": f"--budget-minutes {EVAL_BUDGET_MINUTES} --repeat {EVAL_REPEAT}"},
+            {"key": "EVAL_ARGS", "value": f"--budget-minutes {EVAL_BUDGET_MINUTES} --repeat {EVAL_REPEAT} "
+                                          "--scoring geval --samples 3"},
         ],
         notes={"task": "evaluate", "auto_eval": True, "queue": "cpu"},
         refresh_token=refresh_token,

@@ -193,6 +193,22 @@ def test_every_test_runs_and_fails_under_its_own_name():
     assert run_in_sandbox(GOOD, tests.split("def test_wrong_value")[0], module_id="adder")[0]
 
 
+def test_tests_get_their_own_tmp_path_as_in_pytest():
+    from digitalagedu.core.llm.generation_trace import attribute_failures
+    from digitalagedu.core.llm.sandbox import run_in_sandbox
+    write = "    assert not list(tmp_path.iterdir())\n    (tmp_path / 'r.txt').write_text('x')\n    assert (tmp_path / 'r.txt').read_text() == 'x'\n"
+    tests = f"def test_a(tmp_path):\n{write}def test_b(tmp_path):\n{write}"
+    accessed = []
+    ok, log = run_in_sandbox(GOOD, tests, module_id="adder", accessed=accessed)
+    assert ok and accessed == [], log
+
+    tests += "def test_wrong(tmp_path):\n    assert add(2, 2) == 5\ndef test_other_fixture(capsys):\n    pass\n"
+    ok, log = run_in_sandbox(GOOD, tests, module_id="adder")
+    failures = {f["test"]: (f["blame"], f["kind"]) for f in attribute_failures(log, ["add"], tests, GOOD)}
+    assert not ok and failures == {"test_wrong": ("contract_mismatch", "contract_mismatch"),
+                                   "test_other_fixture": ("test", "test_error")}
+
+
 def test_timeout_names_the_test_that_hung():
     from digitalagedu.core.llm.generation_trace import attribute_failures
     from digitalagedu.core.llm.sandbox import run_in_sandbox

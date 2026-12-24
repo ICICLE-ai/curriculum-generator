@@ -42,7 +42,7 @@ def _titles(prs):
 
 
 def _kept(spec):
-    return [{"tree": spec.title, "notes": spec.speaker_notes}]
+    return [{"tree": spec.title, "notes": spec.student_notes}]
 
 
 def test_slides_come_out_in_plan_order_even_when_they_finish_out_of_order(tmp_path, monkeypatch):

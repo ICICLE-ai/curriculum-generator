@@ -61,6 +61,8 @@ _LEAF_KINDS = frozenset(
     {"text", "bullets", "callout", "image", "compare", "metric", "code", "diagram"}
 )
 _TEXT_KINDS = frozenset({"text", "bullets", "callout"})
+_PICTURE_KINDS = frozenset({"image", "compare", "diagram"})
+_PICTURE_SHARE = 0.5  # the most of a column's height that words may take from its pictures
 _CONTAINER_KINDS = frozenset({"row", "column", "stack", "grid", "overlay"})
 
 _Box = Tuple[float, float, float, float]
@@ -369,7 +371,7 @@ class _Engine:
         if kind == "bullets":
             items = _field(node, "items", None)
             if isinstance(items, (list, tuple)):
-                return "\n".join(str(item) for item in items)
+                return "\n".join(f"• {item}" for item in items)  # as drawn: the bullet can push a word to the next line
             return ""
         return str(_field(node, "text", "") or _field(node, "content", "") or "")
 
@@ -516,13 +518,32 @@ class _Engine:
         lines = code_lines(node, self._solution_code)
         if lines and width > 0:
             per_row = max(int(width / _CODE_CHAR_IN), 1)
-            return sum(max(math.ceil(len(line) / per_row), 1) for line in lines)
+            return sum(len(textwrap.wrap(line, per_row)) or 1 for line in lines)  # renderers wrap at spaces, not mid-word
         try:
             start = int(_field(node, "start_line", 1))
             end = int(_field(node, "end_line", start))
         except (TypeError, ValueError):
             return 1
         return max(end - start + 1, 1)
+
+    def _grows(self, node: Any) -> bool:
+        """True for a picture or diagram, and for a container holding one: these take a slide's spare room. Words,
+        numbers and code need only the room their content fills."""
+        children = _children(node)
+        return any(self._grows(c) for c in children) if children else _kind(node) in _PICTURE_KINDS
+
+    def _heights(self, children: List[Any], width: float, height: float) -> List[float]:
+        """Heights for stacked children: words get what they need at their preferred size, and pictures share the rest
+        by weight, never less than half. Words that don't fit are squeezed evenly; their fit check reports the rest."""
+        available = height - self._theme.gap_in * (len(children) - 1)
+        if available <= 0:
+            return [0.0] * len(children)
+        naturals = [0.0 if self._grows(c) else self._natural_height(c, width) for c in children]
+        weights = sum(_weight(c) for c in children if self._grows(c))
+        room = available * _PICTURE_SHARE if weights else available
+        scale = min(1.0, room / sum(naturals)) if sum(naturals) else 1.0
+        spare = available - sum(naturals) * scale
+        return [spare * _weight(c) / weights if self._grows(c) else n * scale for c, n in zip(children, naturals)]
 
     # -- allocation ----------------------------------------------------------
 
@@ -544,9 +565,15 @@ class _Engine:
 
         if kind == "row":
             widths = self._split(w, [_weight(c) for c in children], theme.gap_in)
+            grows = self._grows(node)
+            tall = h if grows else min(h, self._natural_height(node, w))
+            top = y + (h - tall) / 2
             cursor = x
             for child, child_w in zip(children, widths):
-                self.allocate(child, self._clamp(box, (cursor, y, child_w, h)), child_ancestors)
+                child_h = tall if _children(child) or self._grows(child) else min(tall, self._natural_height(child, child_w))
+                # Words sit level with the middle of a picture, and line up at the top when there is none
+                child_y = top + (tall - child_h) / 2 if grows else top
+                self.allocate(child, self._clamp(box, (cursor, child_y, child_w, child_h)), child_ancestors)
                 cursor += child_w + theme.gap_in
             return
 
@@ -555,6 +582,9 @@ class _Engine:
             rows = int(math.ceil(len(children) / columns)) if children else 0
             cell_w = (w - theme.gap_in * (columns - 1)) / columns if columns else w
             cell_h = (h - theme.gap_in * (rows - 1)) / rows if rows else h
+            if not self._grows(node):
+                cell_h = min(cell_h, max(self._natural_height(c, cell_w) for c in children))
+                y += (h - cell_h * rows - theme.gap_in * (rows - 1)) / 2
             for index, child in enumerate(children):
                 row, column = divmod(index, columns)
                 child_box = (
@@ -574,9 +604,9 @@ class _Engine:
             self._allocate_overlay(children, box, child_ancestors)
             return
 
-        # column (and any unknown container kind): split the height by weight.
-        heights = self._split(h, [_weight(c) for c in children], theme.gap_in)
-        cursor = y
+        # column (and any unknown container kind)
+        heights = self._heights(children, w, h)
+        cursor = y + max(h - sum(heights) - theme.gap_in * (len(children) - 1), 0.0) / 2
         for child, child_h in zip(children, heights):
             self.allocate(child, self._clamp(box, (x, cursor, w, child_h)), child_ancestors)
             cursor += child_h + theme.gap_in

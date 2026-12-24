@@ -1,3 +1,4 @@
+import pytest
 import os
 import tempfile
 try:
@@ -19,7 +20,7 @@ def _lesson_plan(**overrides):
             on_slide_text=[f"{title}: the key idea", "One short supporting line"],
             visual=ConceptVisualSpec(kind=visual, visual_idea="photo, then mask"),
             evidence=[EvidenceItem(label="Accuracy", value="94.5%", context="this run")] if evidence else [],
-            code_function=code_function, speaker_notes=f"Notes for {title}.",
+            code_function=code_function, student_notes=f"Notes for {title}.", teacher_tip="Ask why.",
         )
 
     fields = dict(
@@ -29,9 +30,9 @@ def _lesson_plan(**overrides):
         slides=[
             slide("goal", "Leaves, lesions and what we must mark"),
             slide("overview", "Two steps: normalize, then score", evidence=False, visual="flow"),
-            slide("method", "What channel normalization is", "Channel normalization", evidence=False),
+            slide("method", "What channel normalization is", "Channel normalization", evidence=False, visual="worked_example"),
             slide("method", "How normalization rescales pixels", "Channel normalization", evidence=False, visual="before_after"),
-            slide("method", "What IoU measures", "IoU scoring", evidence=False),
+            slide("method", "What IoU measures", "IoU scoring", evidence=False, visual="worked_example"),
             slide("method", "How IoU is computed", "IoU scoring", evidence=False, visual="venn"),
             slide("why", "Raw pixels mislead across lighting", evidence=False),
             slide("application", "Normalized leaves from this run"),
@@ -67,6 +68,8 @@ def test_lesson_plan_enforces_the_teaching_flow():
         _lesson_plan(slides=[slides[2], slides[3], slides[0], slides[1]] + slides[4:])  # methods before the goal
     with pytest.raises(ValidationError, match="'IoU scoring' has 1 explanation slides"):
         _lesson_plan(slides=slides[:5] + slides[6:] + [slides[-1]])  # drop one IoU slide, keep 10
+    with pytest.raises(ValidationError, match="worked_example, besides its diagram: \\['IoU scoring'\\]"):
+        _lesson_plan(slides=slides[:4] + [slides[4].model_copy(update={"visual": slides[5].visual})] + slides[5:])
     with pytest.raises(ValidationError, match="only application slides may set `code_function`"):
         _lesson_plan(slides=slides[:2] + [slides[2].model_copy(update={"code_function": "compute_iou"})] + slides[3:])
     with pytest.raises(ValidationError, match="need at least one real number"):
@@ -82,8 +85,9 @@ def test_lesson_plan_enforces_the_teaching_flow():
         _lesson_plan(slides=slides[:2] + [slides[2].model_copy(update={"method": "Random forests"})] + slides[3:])
 
     # Every logged unknown-method rejection had a full list of 4 and a 5th method to teach (e.g. a baseline)
-    extra = [slides[0].model_copy(update={"section": "method", "method": m, "title": t, "evidence": [], "visual": slides[3].visual})
-             for m, t in [("Random forest baseline", "What a random forest is"), ("Random forest baseline", "How the forest votes")]]
+    extra = [slides[0].model_copy(update={"section": "method", "method": m, "title": t, "evidence": [], "visual": v})
+             for m, t, v in [("Random forest baseline", "What a random forest is", slides[2].visual),
+                             ("Random forest baseline", "How the forest votes", slides[3].visual)]]
     five = _lesson_plan(methods=["Channel normalization", "IoU scoring", "Edge maps", "Colour moments", "Random forest baseline"],
                         slides=slides[:6] + [s.model_copy(update={"method": m}) for s, m in
                                              [(slides[2], "Edge maps"), (slides[3], "Edge maps"),
@@ -378,6 +382,21 @@ def test_over_long_planned_text_is_rewritten_never_cut():
     plan.slides[2].explanation = long_explanation
     PresentationDesigner(client=client)._shorten_texts(plan)
     assert plan.slides[2].explanation == long_explanation  # a failed call keeps the text whole
+
+    for s in plan.slides:
+        s.explanation, s.on_slide_text = long_explanation, [long_point] * 2
+    client.chat.completions.create.reset_mock()
+    PresentationDesigner(client=client)._shorten_texts(plan)
+    assert client.chat.completions.create.call_count == 2  # 30 texts, 15 at a time; the first failure doesn't stop the second
+
+
+def test_shortened_texts_are_one_real_text_per_input():
+    from digitalagedu.core.llm.presentation_prompts import shortened_texts
+    model = shortened_texts(2)
+    assert model(texts=["1", "First.", "2", "Second."]).texts == ["First.", "Second."]
+    for texts in (["First.", "2"], ["First.", "Second.", "Third."]):
+        with pytest.raises(ValueError, match="exactly 2"):
+            model(texts=texts)
 
 
 def test_lesson_plan_retries_once_at_high_effort_before_giving_up():

@@ -152,7 +152,9 @@ def _attribute(test: str, body: str, contract_names: Iterable[str],
     exception = exc_lines[-1].strip() if exc_lines else body.strip()[-200:]
     file, line = frames[-1] if frames else (None, None)
     missing = re.search(r"name '(\w+)' is not defined|cannot import name '(\w+)'", exception)
-    if file is None:
+    if re.match(r"TypeError: test_\w+\(\) missing \d+ required positional argument", exception):
+        blame = "test"  # the test asks for a fixture the sandbox does not pass (it passes only tmp_path)
+    elif file is None:
         blame = "environment"
     elif file.endswith("solution.py"):
         blame = "solution"

@@ -31,7 +31,7 @@ def ctx(tmp_path):
     for suffix, text in (("exercise.py", "ORIGINAL"), ("test.py", "def test_a(): pass\n"), ("overview.md", OLD_OVERVIEW),
                          ("presentation.pptx", "OLD DECK")):
         (d / f"{ID}_{suffix}").write_text(text, encoding="utf-8")
-    models = SimpleNamespace(coder="c", slides="s", slide_reviewer="r", planner="p")
+    models = SimpleNamespace(coder="c", slides="s", slide_reviewer="r", planner="p", fact_checker="f")
     return rr.RebuildContext(
         module_dir=str(d), module=Module(id="week-one", title="W", week=1, context="c", difficulty="intro"),
         formulation=_formulation(), solution_code="def f():\n    return 1\n", telemetry={}, telemetry_dir="",
@@ -102,6 +102,7 @@ def test_slides_replaced_only_when_a_deck_returns(ctx, monkeypatch):
             if out:
                 with open(output_path, "w") as f:
                     f.write("NEW DECK")
+                self._problems = [(4, "dropped", "'Loops' is missing: it could not be built.")]
                 return output_path
             return None
         return gen
@@ -111,4 +112,5 @@ def test_slides_replaced_only_when_a_deck_returns(ctx, monkeypatch):
     monkeypatch.setattr(presentation_designer.PresentationDesigner, "generate_presentation_deck", fake(True))
     res = rr.rebuild_slides(ctx, REQS)
     assert res.changed and _read(ctx, "presentation.pptx") == "NEW DECK"
+    assert "'Loops' is missing" in res.notes
     assert os.listdir(ctx.module_dir).count(f"{ID}_presentation.pptx.revising.pptx") == 0

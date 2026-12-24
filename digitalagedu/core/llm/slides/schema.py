@@ -10,7 +10,6 @@ Length limits live in validators, never in the JSON schema sent to the
 model, because strict decoders cut text at a stated maximum mid-word.
 """
 
-import json
 import math
 import re
 from typing import (
@@ -29,7 +28,8 @@ from typing import (
 
 from pydantic import BaseModel, ConfigDict, Field, create_model, field_validator, model_validator
 
-from digitalagedu.core.llm.slides.diagrams import ARTIFACT_TYPES, CATALOGUE, unplanned_numbers
+from digitalagedu.core.llm.slides.diagrams import (ARTIFACT_TYPES, CATALOGUE, WORKED_EXAMPLE, leaf_guide, unknown_numbers,
+                                                 unplanned_numbers)
 from digitalagedu.core.llm.slides.registry import ArtifactRegistry
 
 if TYPE_CHECKING:
@@ -51,7 +51,6 @@ _MASK_OR_HEAT_KINDS = frozenset({"mask", "gradcam", "attention"})
 _NODE_ID_RE = re.compile(r"[a-z][a-z0-9_]{0,23}")
 _PLACEHOLDER_RE = re.compile(r"(?:col(?:umn)?|row|box|text|item|slide)\s*\d*", re.IGNORECASE)
 _TBD_RE = re.compile(r"\btbd\b", re.IGNORECASE)
-_DIGIT_RE = re.compile(r"\d")
 _ROW_ARTIFACT_RE = re.compile(r"(r\d+):([a-z_]+)")
 
 # Every length and count limit the validators enforce, named once so the
@@ -60,6 +59,8 @@ _ROW_ARTIFACT_RE = re.compile(r"(r\d+):([a-z_]+)")
 _TITLE_LIMIT = 70
 _OBJECTIVE_LIMIT = 160
 _NOTES_LIMIT = 1200
+_TIP_LIMIT = 300
+TEACHER_TIP = "Teacher tip:"  # starts the last part of a slide's speaker notes; the Lesson Review drops it
 _TEXT_LIMIT = 160
 _CALLOUT_LIMIT = 110
 _BULLET_ITEM_LIMIT = 80
@@ -81,10 +82,8 @@ _MAX_LEAVES = 8
 _MAX_BESIDE_DIAGRAM = 2  # other leaves on a diagram slide: the diagram does the explaining
 
 
-def _check_prose(
-    value: str, limit: int, label: str, allow_digits: bool = False
-) -> str:
-    """Rejects empty, placeholder, overlong and (unless allowed) digit text.
+def _check_prose(value: str, limit: int, label: str) -> str:
+    """Rejects empty, placeholder and overlong text.
 
     Every limit is checked here so the schema sent to the model carries no
     length cap for a strict decoder to enforce by cutting.
@@ -104,13 +103,8 @@ def _check_prose(
         raise ValueError(f"{label} contains lorem placeholder text; write real content")
     if _TBD_RE.search(value):
         raise ValueError(f"{label} contains TBD placeholder text; write real content")
-    if "..." in value or "…" in value:
-        raise ValueError(f"{label} contains '...' placeholder text; write real content")
-    if not allow_digits and _DIGIT_RE.search(value):
-        raise ValueError(
-            f"put numbers in a metric leaf: {label} must contain no digits; "
-            "write numbers as words or use a metric leaf"
-        )
+    if stripped.endswith(("...", "…")):  # a cut-off text; inside one it is notation: arr[..., 2] or 0, 1, ..., 9
+        raise ValueError(f"{label} ends with '...' placeholder text; write real content")
     return value
 
 
@@ -135,6 +129,11 @@ def _check_overlay_children(children: List[Any]) -> None:
         raise ValueError(
             "the base child of an overlay must not have an anchor; "
             "anchors belong to the children on top"
+        )
+    if getattr(children[0], "kind", None) in {"image", "compare", "diagram"}:
+        raise ValueError(
+            "words may not cover a picture or diagram; put them beside or "
+            "below it in a row or column"
         )
     for child in children[1:]:
         if getattr(child, "kind", None) not in {"text", "callout"}:
@@ -341,9 +340,8 @@ class _Node(BaseModel):
 class _SlideTreeBase(BaseModel):
     """Slide-level prose fields shared by every built SlideTree.
 
-    The title may carry digits (a lesson part, say) while all other model
-    prose must not, because rendered numbers have to come from metrics
-    and captions rather than from words the model made up.
+    Numbers in it are checked per slide, against that slide's plan
+    (see SlideTree in build_slide_model).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -351,7 +349,15 @@ class _SlideTreeBase(BaseModel):
     title: str
     objective: str
     root: Any
-    notes: str
+    student_notes: str
+    teacher_tip: str
+
+    @property
+    def notes(self) -> str:
+        """The speaker notes as written into the deck: the student's explanation, the answer to a worked example's
+        'Now try' question, then the teacher's tip."""
+        answers = [n.spec.answer() for n in _leaves(self.root) if getattr(n, "diagram", None) == WORKED_EXAMPLE]
+        return "\n\n".join(filter(None, [self.student_notes, *answers, f"{TEACHER_TIP} {self.teacher_tip}"]))
 
     @classmethod
     def model_json_schema(cls, *args: Any, **kwargs: Any) -> Dict[str, Any]:
@@ -361,17 +367,30 @@ class _SlideTreeBase(BaseModel):
     @field_validator("title")
     @classmethod
     def _check_title(cls, value: str) -> str:
-        return _check_prose(value, _TITLE_LIMIT, "title", allow_digits=True)
+        return _check_prose(value, _TITLE_LIMIT, "title")
 
     @field_validator("objective")
     @classmethod
     def _check_objective(cls, value: str) -> str:
         return _check_prose(value, _OBJECTIVE_LIMIT, "objective")
 
-    @field_validator("notes")
+    @field_validator("student_notes")
     @classmethod
     def _check_notes(cls, value: str) -> str:
-        return _check_prose(value, _NOTES_LIMIT, "notes")
+        return _check_prose(value, _NOTES_LIMIT, "student_notes")
+
+    @field_validator("teacher_tip")
+    @classmethod
+    def _check_tip(cls, value: str) -> str:
+        value = value.strip()
+        if value.lower().startswith(TEACHER_TIP.lower()):  # the heading is added by `notes`
+            value = value[len(TEACHER_TIP):].strip()
+        return _check_prose(value, _TIP_LIMIT, "teacher_tip")
+
+
+def _leaves(node: Any) -> List[Any]:
+    children = getattr(node, "children", None)
+    return [leaf for child in children for leaf in _leaves(child)] if children else [node]
 
 
 # The built models subclass this base, so isinstance checks against the
@@ -396,8 +415,8 @@ def build_slide_model(
     Artifact, row and metric ids differ per week, so the Literal enums are
     built here rather than declared once. Callers pass at most 24 artifact
     ids and 12 row ids so the schema stays small enough for the model.
-    `diagram` adds one diagram type (a CATALOGUE key) whose numbers must appear in `plan_text`; `code_range` limits
-    code leaves to those lines of the solution.
+    `diagram` adds one diagram type (a CATALOGUE key). Every number above 10 in the slide's words or diagram must appear in
+    `plan_text` (or, for the words, in the diagram). `code_range` limits code leaves to those lines of the solution.
     Depth is three explicit levels (Level1 containers, then Level2
     containers or leaves, then leaves) instead of a recursive model.
     """
@@ -678,7 +697,7 @@ def build_slide_model(
     level1 = _discriminated((SimpleContainerLevel1, GridLevel1))
 
     class SlideTree(_SlideTreeBase):
-        """One slide: header prose, a Level1 container, and speaker notes.
+        """One slide: header prose, a Level1 container, and notes.
 
         Cross-node rules live here because they span the whole slide: ids
         are unique, no artifact appears twice, mask and heat-map images
@@ -773,6 +792,17 @@ def build_slide_model(
                     f"(got {counters['diagram']} diagrams, {counters['content'] - counters['diagram']} others); "
                     "remove text the diagram already shows"
                 )
+            leaves = _leaves(self.root)
+            source = plan_text + " ".join(n.spec.model_dump_json() for n in leaves if getattr(n, "kind", "") == "diagram")
+            words = [("title", self.title), ("objective", self.objective), ("student_notes", self.student_notes),
+                     ("teacher_tip", self.teacher_tip)]
+            words += [(n.id, getattr(n, "text", None) or " ".join(getattr(n, "items", None) or [])) for n in leaves]
+            invented = {name: found for name, text in words if (found := unknown_numbers(text, source))}
+            if invented:
+                raise ValueError(
+                    f"these numbers are not in this slide's plan: {invented}; use only numbers the plan gives, "
+                    "show run results with a metric leaf, or say it in words"
+                )
             if counters["code"] and not code_allowed:
                 raise ValueError(
                     "code leaves are only allowed on application slides; "
@@ -800,13 +830,19 @@ def build_slide_model(
 # the id pattern are interpolated from the same objects the validators use.
 SLIDE_COMPOSER_SYSTEM = f"""You compose one slide as a structure tree and supply structure and words only.
 The renderer supplies layout, placement and captions, so use no coordinates,
-colours, captions or numbers of your own: numbers appear only through metric
-leaves and the captions the renderer prints. Your own text must agree with
-the meaning listed for each artifact you show.
+colours or captions of your own, and never invent a number. Your own text must
+agree with the meaning listed for each artifact you show. A student reads this
+slide alone, with no teacher in the room.
 
 LIMITS (validators reject anything outside these):
 - title: at most {_TITLE_LIMIT} characters. objective: at most {_OBJECTIVE_LIMIT}
-  characters. notes: at most {_NOTES_LIMIT} characters.
+  characters. student_notes: at most {_NOTES_LIMIT} characters. teacher_tip: at
+  most {_TIP_LIMIT} characters.
+- student_notes: 4 to 6 sentences that speak to the student ("you") and give the
+  full explanation the slide leaves out. No instructions to a teacher, and
+  no "point at" or "ask students".
+- teacher_tip: 1 or 2 sentences for a teacher who is not an expert, such as a
+  question to ask or a common mistake. Never give away an exercise answer.
 - text: at most {_TEXT_LIMIT} characters. callout: at most {_CALLOUT_LIMIT}
   characters. bullets: {_BULLET_MIN_ITEMS} to {_BULLET_MAX_ITEMS} items, each at
   most {_BULLET_ITEM_LIMIT} characters.
@@ -819,7 +855,8 @@ LIMITS (validators reject anything outside these):
   {_GRID_MIN_CHILDREN} to {_GRID_MAX_CHILDREN} children.
 - overlay: base child first, then at most {_OVERLAY_TOP_MAX} text or callout
   children on top, each with an anchor of top, bottom or center; the base
-  has no anchor, and anchors appear nowhere else.
+  has no anchor, and anchors appear nowhere else. The base is never an image,
+  compare or diagram: words may not cover a picture.
 - compare: show lists {_COMPARE_MIN_SHOW} to {_COMPARE_MAX_SHOW} kinds, each
   once, and only kinds that row has ({", ".join(_SHOW_KINDS)}). Use one
   compare leaf for one row instead of placing images of kinds
@@ -829,13 +866,14 @@ LIMITS (validators reject anything outside these):
 - at most {_MAX_LEAVES} leaves on one slide.
 - no artifact id may appear twice on one slide, including the views a
   compare leaf implies for its row.
-- digits are allowed only in the title. Objective, notes and every text,
-  callout and bullet item must contain no digits: write numbers as words
-  or use a metric leaf.
+- write numbers as digits (255, 28 x 28), never spelled out. Use only numbers
+  that THIS SLIDE or its diagram gives; whole numbers up to 10 are free. Show
+  this run's results with metric leaves.
 - write real content in every text field: no empty text, no placeholder
   labels, no lorem text, no TBD and no "...".
 - diagram: offered only when THIS SLIDE names a diagram type. Then the slide has one diagram and at most
-  {_MAX_BESIDE_DIAGRAM} other leaves. Diagram labels may use digits, but only numbers this slide's plan gives.
+  {_MAX_BESIDE_DIAGRAM} other leaves. Diagram labels may use only numbers this slide's plan gives, unless the
+  type calculates or checks them (array, convolution, worked_example).
 - never repeat the same point in two leaves.
 - include only the fields each kind carries; extra fields are rejected.
 - choose images and metrics only from the lists given below, and show
@@ -934,7 +972,8 @@ def _slide_block(plan_slide: "LessonSlide", code_lines: str = "") -> str:
         ("Explanation", "explanation"),
         ("Method", "method"),
         ("Code function", "code_function"),
-        ("Speaker notes", "speaker_notes"),
+        ("Student notes", "student_notes"),
+        ("Teacher tip", "teacher_tip"),
     ):
         value = str(_field_value(plan_slide, name, "") or "").strip()
         if value:
@@ -962,9 +1001,8 @@ def _slide_block(plan_slide: "LessonSlide", code_lines: str = "") -> str:
             entry = CATALOGUE[kind]
             lines.append(
                 f"- DIAGRAM REQUIRED, type {kind} ({entry.best_for}). Put one diagram leaf on the slide with weight 3 or "
-                "more, in a full-width row or column; it must show this slide's teaching point, with short labels. "
-                "Example of the leaf:\n  "
-                + json.dumps({"kind": "diagram", "id": "main_diagram", "weight": 3, "spec": entry.example}, ensure_ascii=False)
+                "more, in a full-width row or column; it must show this slide's teaching point, with short labels.\n  "
+                + leaf_guide(kind)
             )
 
     return "\n".join(lines)

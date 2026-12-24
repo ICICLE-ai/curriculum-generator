@@ -1,3 +1,4 @@
+import re
 from typing import List, Optional, Tuple, Union, Dict, Any
 from pptx import Presentation
 from pptx.util import Inches, Pt, Length
@@ -268,6 +269,17 @@ def add_split_slide(
     return slide
 
 
+def _centre_cards(slide, header_shapes: int) -> None:
+    """Moves everything added after the header to the middle of the space below it, unless it already fills it."""
+    cards = list(slide.shapes)[header_shapes:]
+    if not cards:
+        return
+    middle = (min(c.top for c in cards) + max(c.top + c.height for c in cards)) // 2
+    shift = max(_to_length((1.9 + 7.0) / 2) - middle, 0)
+    for card in cards:
+        card.top += shift
+
+
 def add_card_slide(
     prs: Presentation,
     title: str,
@@ -293,10 +305,14 @@ def add_card_slide(
     card_w = max(2.5, usable_w / n)
     start_x = 0.8
 
+    built, header = [], len(slide.shapes)
     for i in range(n):
         c_x = start_x + i * (card_w + gap)
         c_title, body_text = _normalize_card_item(raw_cards[i], i, "Subsystem", "Component")
-        add_card(slide, x=c_x, y=1.9, w=card_w, h=5.0, title=c_title, body=body_text)
+        built.append(add_card(slide, x=c_x, y=2.2, w=card_w, h=0.6, title=c_title, body=body_text, title_size=14, body_size=16))
+    for card in built:  # add_card grew each card to its text; the row takes the tallest
+        card.height = max(c.height for c in built)
+    _centre_cards(slide, header)
 
     return slide
 
@@ -377,20 +393,16 @@ def add_title_slide(
     title: str,
     subtitle: Optional[str] = None,
     category: str = "CURRICULUM",
-    *args,
-    **kwargs
+    objectives: Optional[List[str]] = None,
 ):
-    """
-    Creates an elegant, high-impact introductory title slide.
-    """
+    """The opening slide: the lesson's title and what the student will be able to do after it."""
     slide = create_slide(prs)
     add_header(slide, tag=category, title=title, subtitle=subtitle)
-    add_card(
-        slide,
-        x=0.8, y=2.2, w=11.733, h=4.6,
-        title="Module Learning Path",
-        body=kwargs.get("description", "A hands-on computing curriculum module bridging domain concepts, deep learning architectures, and verified code implementations.")
-    )
+    header = len(slide.shapes)
+    if objectives:  # h is a minimum: add_card grows the card to its text
+        add_card(slide, x=0.8, y=2.2, w=11.733, h=0.6, title="By the end you will be able to:",
+                 body="\n".join("• " + re.sub(r"^LO\d+[:.]\s*", "", o) for o in objectives), title_size=20, body_size=20)
+    _centre_cards(slide, header)
     return slide
 
 

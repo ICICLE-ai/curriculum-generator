@@ -59,7 +59,14 @@ def test_tests_gate_findings():
     assert "1" in found["unassessed_objectives"]
     assert "seed" in found["bookkeeping_assert"]
     assert "test_load" in found["structure_only"]  # len(...) == 500 is its only assert
+    assert "redefines_solution" not in found
     assert gates.tests_gate("def (", None)[0]["check"] == "syntax"
+
+
+def test_tests_gate_reports_components_copied_into_the_test_file():
+    copied = "from x_solution import *\ndef load():\n    return []\nclass train:\n    pass\ndef helper():\n    pass\n"
+    found = {f["check"]: f["message"] for f in gates.tests_gate(copied + TESTS, SimpleNamespace(**_contract(GOOD)))}
+    assert "its own load, train," in found["redefines_solution"]
 
 
 def _plan(*slides):

@@ -187,7 +187,8 @@ def load_phase1_telemetry(telemetry_dir: str = "output") -> Dict[str, Any]:
         "parallel_telemetry_rel_path": "../../../parallel_telemetry.json",
         "provenance_rel_path": "../../../provenance.json",
         "validation_report_rel_path": "../../../validation_report.json",
-        "available_classes": sample_classes
+        "available_classes": sample_classes,
+        "dataset_sample_images": sum(len(files) for _, _, files in os.walk(dataset_sample_dir))
     }
 
     return telemetry
@@ -397,7 +398,7 @@ def build_telemetry_prompt_summary(telemetry: Dict[str, Any]) -> str:
         ia = telemetry["image_assets"]
         summary_lines.append("\n--- AUTHENTIC LAB DATASET ASSETS (RELATIVE PATHS FROM EXERCISE) ---")
         if ia.get("dataset_sample_rel_path"):
-            summary_lines.append(f"- Sample Dataset Directory: `{ia.get('dataset_sample_rel_path')}` (organized by class subfolders)")
+            summary_lines.append(f"- Sample Dataset Directory: `{ia.get('dataset_sample_rel_path')}` (organized by class subfolders, {ia.get('dataset_sample_images', 'unknown')} images in all: a sample, not the whole dataset)")
         if ia.get("raw_sample_rel_path"):
             summary_lines.append(f"- Representative Raw Sample Image: `{ia.get('raw_sample_rel_path')}`")
         if ia.get("mask_sample_rel_path"):

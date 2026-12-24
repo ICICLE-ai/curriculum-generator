@@ -1,45 +1,56 @@
-# G-Eval evaluation steps (geval.py), written by minimax with scripts/geval_steps.py, then edited by hand. Frozen: changing them
-# makes new scores incomparable with old ones.
-revision_effort:
-- Read the stated objectives and student overview; check the week's content matches the stated student level and prerequisites.
-- Inspect the starter exercise files for correctness, missing scaffolding, and instructions a student could follow.
-- Read the unit tests; confirm they align with the objectives and agree with the behavior the starter describes.
-- Scan the slides for factual accuracy, coherent sequencing, and agreement with the exercise and tests.
-- Check the run data for internal consistency with what the slides and unit tests show about behavior.
-- List the substantive fixes needed across all materials, then weigh that list against the revision anchors to assign a score.
+# G-Eval evaluation steps (geval.py), one list per rubric.yaml score. geval.py puts the viewpoint and the question before
+# them and two steps after them: list every problem and where it is, then weigh that list against the rubric.
+# "Input" is the student level and objectives, "Actual Output" the materials, "Context" the run's data.
+# Draft 2026-12-24, for review. Frozen once the test starts: changing them makes new scores incomparable with old ones.
+sequence:
+- Go through the slides in the Actual Output in order and note the main idea each one teaches.
+- For each idea, name the ideas it depends on, and check that each was taught on an earlier slide or is assumed by the student level in the Input.
+- Count an overview that only announces what is coming as neither teaching nor a break in order.
+- Do not penalise layout, wording, missing topics or factual errors.
+coverage:
+- Take each learning objective in the Input in turn and find where the slides, their notes or the overview in the Actual Output teach it.
+- Count an objective as taught only if its idea or method is explained. Naming it, listing it as a goal, or showing only a result is a mention.
+- Do not penalise order, layout, factual errors or anything about the exercise.
+worked_examples:
+- From the learning objectives in the Input, list the key skills the student must perform in the starter exercise.
+- For each skill, look in the slides and their notes for a full worked example, with a specific input, the steps in between and the result. A definition, a finished chart or bare code without explanation is not one.
+- Check whether help is reduced in stages, from a full example to a partly completed or step-guided task to work done alone.
+- Do not penalise order, layout or missing topics.
+practice:
+- List each thing the starter exercise in the Actual Output asks the student to write or decide.
+- Label each one as recall or copying, applying a known method, or analysing and justifying. Instructions that dictate the code line by line make it copying.
+- Compare those labels with the verbs in the learning objectives in the Input.
+- Check whether the unit tests require a correct result, not only that something runs.
+- Do not penalise unclear instructions, difficulty or missing topics.
 technical_accuracy:
-- Read the objective and student overview to learn the topic and stated student level.
-- Open the starter exercise and unit tests; check each equation, formula, and expected value against the stated task.
-- Verify every claim in the slides that asserts behavior, result, or performance; flag any mismatch with the exercise or tests.
-- Check code samples, imports, and API usage for correctness and consistency with the described logic.
-- Compare slide content with run data; confirm stated outputs and observations match what the data shows.
-- Weigh the errors found against the anchors, then assign the score.
+- Check every explanation, equation and definition in the Actual Output for statements that are wrong or would mislead.
+- Check the starter code and the expected values in the unit tests for errors.
+- Compare each number or result presented as this run's with the Context, which is the source of truth.
+- A simplification that suits the student level is not an error unless it teaches something false.
+- Do not penalise missing topics, order or layout.
 level_fit:
-- Start by reading the stated student level in the objectives and student overview; keep it as your fixed reference.
-- Scan the slides for technical vocabulary; note which terms are defined in the materials and which appear without explanation.
-- 'Judge math depth in the slides and worked examples: note required algebra, probability, or calculus background beyond the
-  stated level.'
-- 'Read the starter exercise and unit tests for code complexity: check required concepts, data structures, and API familiarity.'
-- Check the run data and outputs for any concept or interpretation step that presupposes knowledge beyond the stated level.
-- Weigh the collected mismatches, hard sections, and easy/trivial sections against the anchors, then assign the score.
+- Take the student level in the Input as the fixed reference.
+- List the terms, maths and code ideas in the Actual Output that a student at that level would not know, and check whether each is explained where it first appears.
+- Note sections that are far too easy for that level.
+- Do not penalise factual errors, order or layout.
 objective_assessment_alignment:
-- List each stated learning objective from the objectives section, keeping the level wording as given.
-- Read the starter exercise and slides; note which objectives the task actually requires the student to perform.
-- Read each unit test; record which objective, if any, its assertions verify, and at what level of sophistication.
-- Check whether slides and run data supply the knowledge needed for each tested objective, flagging objectives only mentioned
-  in prose.
-- Weigh the mapped objectives and their levels against the anchors, then assign the score.
+- For each learning objective in the Input, find the part of the starter exercise that makes the student do it.
+- For each unit test, note which objective it checks and whether it checks a computed value or behaviour, or only types, shapes or that code runs.
+- Mark each objective as assessed at its stated level, assessed only weakly, or not assessed.
+- Do not penalise the slides or the wording of the instructions.
 real_data_use:
-- Read the run data given with the materials and note its specific files, counts, class names and results.
-- Check whether slide examples reproduce actual rows, values, or outputs from that run.
-- Open the starter exercise and find any values, fixtures, or expected results copied from the run.
-- Read the unit tests for assertions that encode real run outputs rather than toy or invented numbers.
-- Trace each stated objective to see whether achieving it requires the run's actual data.
-- Weigh how much of the teaching depends on the run's data against the anchors, from generic to data-driven throughout.
+- Note the files, classes, counts and results in the Context.
+- Find where the slides and the starter exercise in the Actual Output teach a point with them, and where they use a generic or invented example instead.
+- Count data that only decorates a slide, without supporting its point, as not used.
+- An introductory idea explained with a small made-up example is acceptable if the lesson later applies it to the run's data.
+- Do not judge here whether the numbers are correct.
 exercise_clarity:
-- Read the exercise instructions and starter code; list every action a student must perform.
-- Check each required action has explicit instructions, naming files, functions, and expected outputs.
-- Compare starter code with unit tests; note any test-referenced names or behavior the starter does not provide.
-- Look for setup prerequisites (dependencies, commands, data files) stated anywhere in the materials.
-- Note ambiguity or missing scaffolding that would block finishing, and any place instructor help is needed.
-- Weigh those gaps against the anchors, then assign the score.
+- List what the student must do, in order, from the starter exercise in the Actual Output.
+- For each, check that the instructions name the inputs, the expected result and where the code goes.
+- Compare the starter code with the unit tests, and note any name or behaviour the tests need that the instructions never mention.
+- Check that the files and libraries the student needs are stated.
+- Do not penalise the slides, or how demanding the work is.
+self_study:
+- Follow the materials in the Actual Output as the student in the Input would, from the overview and slides to the exercise.
+- Note each point where that student would be stuck or would learn something wrong, and whether anything in the materials gets them past it.
+- Consider the whole path to the learning objectives, not any single fault on its own.

@@ -284,6 +284,6 @@ def _pedagogy_eval(root_config: Any, output_dir: str, telemetry_dir: Optional[st
     try:
         from digitalagedu.core.eval.run import evaluate_run
         evaluate_run(output_dir, telemetry_dir, root_config, client, execution.llm_models.judge,
-                     budget_minutes=execution.pedagogy_eval_minutes)
+                     budget_minutes=execution.pedagogy_eval_minutes, scoring="geval", samples=3)
     except Exception as err:
         print(f"[Pedagogy Eval] Skipped after an error (generation unaffected): {err!r}")

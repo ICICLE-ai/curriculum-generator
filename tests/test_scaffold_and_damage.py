@@ -110,3 +110,76 @@ def test_verdict_needs_a_move_beyond_the_original_noise():
     report = [{"variant": "wrong_numbers", "metric": "m", "direction": "down", "verdict": v}
               for v in ("caught", "missed", "no data")]
     assert "| wrong_numbers | m | down | 1/2 (1 no data) |" in damage.summary_markdown(report)
+
+
+def test_rubric_moves_need_half_a_point_and_partner_scores_must_stay_put():
+    half = damage.RUBRIC_MIN_MOVE
+    assert damage.verdict([4.1, 4.1], [3.6], "down", half)["verdict"] == "caught"
+    assert damage.verdict([4.2, 4.2], [3.8], "down", half)["verdict"] == "missed"
+    assert damage.verdict([4.4, 3.8], [3.5], "down", half)["verdict"] == "missed"  # 0.6 is the original's own gap
+    assert damage.verdict([4, 4], [4.4], "steady", half)["verdict"] == "caught"
+    assert damage.verdict([4, 4], [3.4], "steady", half)["verdict"] == "missed"
+
+
+def test_cut_central_half_keeps_code_fences_whole():
+    text = "# T\n\none\n\n```\na\n\nb\n```\n\ntwo\n\nthree\n\nend\n"
+    assert damage.cut_central_half(text) == "# T\n\none\n\nthree\n\nend\n"
+
+
+def _starter_week(tmp_path):
+    week = tmp_path / "Week_01" / "leaf"
+    week.mkdir(parents=True)
+    (week / "leaf_exercise.py").write_text(
+        "# setup\nK = 1\n\ndef add(a, b):\n    \"\"\"Adds.\"\"\"\n    # Step 1: add them\n    raise NotImplementedError\n", encoding="utf-8")
+    (week / "leaf_solution.py").write_text(
+        "K = 1\n\ndef add(a, b):\n    \"\"\"Adds.\"\"\"\n    if a:\n        return a + b\n    return b\n", encoding="utf-8")
+    return week
+
+
+def test_no_worked_examples_strips_code_panels_and_step_comments(tmp_path):
+    from pptx import Presentation
+    week = _starter_week(tmp_path)
+    deck = str(week / "leaf_presentation.pptx")
+    _deck(deck, 3)
+    prs = Presentation(deck)
+    run = prs.slides[1].shapes.add_textbox(0, 0, 99, 99).text_frame.paragraphs[0].add_run()
+    run.text, run.font.name = "x = add(1, 2)", "Consolas"
+    solved = prs.slides.add_slide(prs.slide_layouts[5]).shapes
+    solved.title.text = "Solved"
+    solved.title._element.nvSpPr.cNvPr.set("descr", "Worked example. Given: a.")  # as render._draw_diagram marks it
+    prs.save(deck)
+    damage.no_worked_examples(str(week), random.Random(0))
+    assert "add(1, 2)" not in "".join(s.text_frame.text for sl in Presentation(deck).slides for s in sl.shapes if s.has_text_frame)
+    assert _titles(deck) == ["S0", "S1", "S2"]
+    starter = (week / "leaf_exercise.py").read_text(encoding="utf-8")
+    assert "Step 1" not in starter and "# setup" in starter and "Adds." in starter and "NotImplementedError" in starter
+
+
+def test_copy_only_exercise_prints_the_answer_and_still_leaves_a_stub(tmp_path):
+    week = _starter_week(tmp_path)
+    damage.copy_only_exercise(str(week), random.Random(0))
+    starter = (week / "leaf_exercise.py").read_text(encoding="utf-8")
+    assert "    # if a:\n    #     return a + b\n    # return b\n    raise NotImplementedError" in starter
+    assert "Step 1" not in starter and "Adds." in starter
+    assert scaffold._stubs(starter, (week / "leaf_solution.py").read_text(encoding="utf-8")) == ["add"]
+
+
+def test_damage_run_scores_the_original_twice_and_only_the_rubric_when_asked(tmp_path, monkeypatch):
+    from types import SimpleNamespace as NS
+    calls = []
+    monkeypatch.setattr(damage, "list_finished_weeks", lambda d: ["x/Week_01/leaf"])
+    monkeypatch.setattr(damage, "_working_judge", lambda c, m, log: m)
+    monkeypatch.setattr(damage, "damaged_copy",
+                        lambda d, out, variant, seed: (tmp_path / "evaluation" / "damage" / variant).mkdir() or variant)
+
+    def score(copy, out_dir, client, model, facts, level, rubric, repeat, log, fixtures, **kwargs):
+        calls.append((copy, repeat, kwargs["rubric_only"], kwargs["samples"], kwargs["quiz"]))
+        value = 2 if copy == "shuffle_slides" else 4
+        return {"week": 1, "module_id": "leaf", "judge": [{"scores": {"sequence": {"score": value}, "practice": {"score": 4}}}] * repeat}
+    monkeypatch.setattr(damage, "evaluate_week", score)
+    out = damage.damage_run(str(tmp_path), None, NS(curriculum=NS(level="g")), None, "m", variants=["shuffle_slides", "drop_middle_half"],
+                            repeat=2, samples=5, rubric_only=True)
+    assert calls == [("original", 2, True, 5, None), ("shuffle_slides", 1, True, 5, None), ("drop_middle_half", 1, True, 5, None)]
+    report = open(f"{out}/damage_report.md", encoding="utf-8").read()
+    assert "| shuffle_slides | rubric.sequence | down | 1/1 |" in report and "| rubric.practice | steady | 1/1 |" in report
+    assert "sim." not in report

@@ -141,7 +141,7 @@ def test_build_eval_cpu_payload_scores_the_phase2_job_from_a_config_copy():
     assert env == {
         "EVAL_FROM_DIR": "/scratch/jobs/job-p2-uuid",
         "EVAL_SCRIPT": "evaluate_curriculum",
-        "EVAL_ARGS": "--budget-minutes 300 --repeat 2",
+        "EVAL_ARGS": "--budget-minutes 300 --repeat 2 --scoring geval --samples 3",
         "TAPIS_REFRESH_TOKEN": "refresh-tok",
     }
     assert payload["notes"] == {"parent_job": "job-p2-uuid", "parent_name": "curriculum-run-1234-p2",

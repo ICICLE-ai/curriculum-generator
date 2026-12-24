@@ -509,6 +509,11 @@
           "title": "Slide Reviewer",
           "type": "string"
         },
+        "fact_checker": {
+          "default": "glm-5",
+          "title": "Fact Checker",
+          "type": "string"
+        },
         "slides": {
           "default": "deepseek-v4-flash",
           "title": "Slides",

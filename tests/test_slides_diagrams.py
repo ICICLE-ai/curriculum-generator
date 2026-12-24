@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from pptx import Presentation
+from pptx.util import Inches
 from pydantic import ValidationError
 
 from digitalagedu.core.llm.slides.checks import check_slide
@@ -29,7 +30,7 @@ def _tree(spec, beside=True, root="column"):
     children = [{"id": "main", "kind": "diagram", "weight": 4, "spec": spec}]
     if beside:
         children.append({"id": "why", "kind": "text", "text": "One short sentence that says why it matters."})
-    return {"title": "How it works", "objective": "See the mechanism.", "notes": "Walk through it.",
+    return {"title": "How it works", "objective": "See the mechanism.", "student_notes": "You can follow it step by step.", "teacher_tip": "Ask what comes next.",
             "root": {"id": "body", "kind": root, "children": children}}
 
 
@@ -57,7 +58,7 @@ def test_every_type_renders_with_no_findings(tmp_path, kind, shape):
 def _largest(kind):
     item = {"label": "A label of thirty two characters", "note": "short note"}
     return {
-        "flow": {"stages": [[item]] * 6, "loop": "repeat until it stops improving"},
+        "flow": {"stages": [[item]] * 6},
         "cycle": {"steps": [item] * 6, "centre": "One batch"}, "hub": {"centre": "Tensor", "spokes": [item] * 6},
         "tree": {"root": "Which one is it?", "branches": [{"label": "Branch", "when": "yes", "children": [{"label": "Leaf", "when": "no"}] * 2}] * 4},
         "network": {"layers": [{"label": "Hidden layer", "units": 512, "activation": "ReLU"}] * 5},
@@ -67,12 +68,14 @@ def _largest(kind):
         "bars": {"measure": "Probability", "bars": [{"label": "Class", "level": "high"}] * 8},
         "table": {"header": ["What", "One", "Two", "Three"], "rows": [["A row", "some words here", "more words here", "and more"]] * 6},
         "tensor": {"shapes": [{"label": "A batch", "dims": [{"name": n, "size": 32} for n in "NCHW"]}] * 4},
+        "worked_example": {"given": "numbers 12.5, 100 and 8 " + "g" * 86, "steps": [{"text": "s" * 40 + " " + "s" * 39, "calc": "12.5 * 4 + 100 / 8 - 3 * 2", "result": "56.5"}] * 4,
+                           "result": "r" * 90, "try_it": {"question": "q" * 90, "answer": "a" * 60}},
         "equation": {"formula": "softmax(z) = exp(z) / sum(exp(z))", "terms": [{"symbol": "z", "meaning": "the raw score of one class"}] * 5},
     }[kind]
 
 
 @pytest.mark.parametrize("kind", ["flow", "cycle", "hub", "tree", "network", "levels", "array", "convolution", "bars", "table",
-                                  "tensor", "equation"])
+                                  "tensor", "equation", "worked_example"])
 def test_the_largest_input_fits_a_whole_slide(tmp_path, kind):
     reg = registry(tmp_path)
     tree = _build(kind, _largest(kind), reg, beside=False)
@@ -122,11 +125,51 @@ grid = lambda label, cells, **kw: {"label": label, "cells": [[str(c) for c in ro
     ("flow", {"stages": [[{"label": "a"}, {"label": "b"}], [{"label": "c"}, {"label": "d"}]]}, "both be splits"),
     ("flow", {"stages": [[{"label": "x" * 33}], [{"label": "b"}]]}, "1 to 32 characters"),
     ("cycle", {"steps": [{"label": "a"}] * 7}, "3 to 6 entries, got 7"),
+    ("flow", {"stages": [[{"label": "a"}], [{"label": "b"}]], "loop": "every epoch"}, "loop"),  # repeats belong in a cycle
+    ("worked_example", {"given": "weight 0.5", "steps": [{"text": "Double it", "calc": "0.5 * 2", "result": "1.5"}] * 2, "result": "1"},
+     "step 1"),
+    ("worked_example", {"given": "weight 0.5", "steps": [{"text": "Add", "calc": "0.5 + 37", "result": "37.5"}] * 2, "result": "37.5"},
+     r"step 1: \['37'\] is not in `given`"),
+    ("worked_example", {"given": "a", "steps": [{"text": "x", "calc": "__import__('os')", "result": "1"}] * 2, "result": "1"}, "can't calculate"),
     ("convolution", {"cells": [[1] * 4] * 4, "kernel": [[1] * 3] * 3, "at": [2, 0]}, "2 x 2 output"),
 ])
 def test_wrong_or_undrawable_content_is_rejected_with_a_reason(kind, spec, message):
     with pytest.raises(ValidationError, match=message):
         CATALOGUE[kind].spec.model_validate(spec)
+
+
+def test_broadcasting_shows_the_repeated_cells():
+    spec = CATALOGUE["array"].spec.model_validate({"joins": ["+", "="], "grids": [
+        grid("a", [[1, 2], [3, 4]]), grid("b", [[10, 20]]), grid("a + b", [[11, 22], [13, 24]])]})
+    d, _ = draw("array", spec, 11, 4, None)
+    b = [p for p in d.parts if p.shape == "table"][1]
+    assert [[text for text, *_ in row] for row in b.cells] == [["10", "20"]] * 2
+    assert b.cells[0][0][2] == "text" and b.cells[1][0][2] == "muted"
+    assert any("repeats" in line.text for p in d.parts for line in p.lines) and d.problems == []
+
+
+def test_the_prompt_states_the_limits_the_checks_enforce():
+    from digitalagedu.core.llm.slides.diagrams import leaf_guide
+    assert "32" in leaf_guide("flow") and "6" in leaf_guide("cycle") and "110" in leaf_guide("worked_example")
+    assert "loop" not in leaf_guide("flow")
+    for kind, entry in CATALOGUE.items():
+        assert entry.simpler is None or entry.simpler in CATALOGUE, kind
+
+
+def test_blank_optional_fields_and_repeated_step_numbers_are_tidied():
+    net = CATALOGUE["network"].spec.model_validate({"layers": [{"label": "In", "units": 4, "activation": ""}, {"label": "Out", "units": 2}]})
+    assert net.layers[0].activation is None
+    relu = [{"label": x, "units": 4, "activation": "ReLU"} for x in ("In", "Hidden", "Out")]
+    assert [l.activation for l in CATALOGUE["network"].spec.model_validate({"layers": relu}).layers] == [None, "ReLU", "ReLU"]
+    with pytest.raises(ValidationError, match="1 to 32 characters"):
+        CATALOGUE["cycle"].spec.model_validate({"steps": [{"label": ""}] * 3})  # a required one is still refused
+    sliced = copy.deepcopy(CATALOGUE["array"].example)
+    sliced["grids"][1]["highlight"] = {"rows": [0, 2], "cols": [1, 3]}  # copied from the source: out of range here
+    grids = CATALOGUE["array"].spec.model_validate(sliced).grids
+    assert grids[0].highlight and grids[1].highlight is None
+    spec = copy.deepcopy(CATALOGUE["worked_example"].example)
+    spec["steps"][0]["text"] = "Step 1: Multiply"
+    assert CATALOGUE["worked_example"].spec.model_validate(spec).steps[0].text == "Multiply"
 
 
 def test_the_convolution_output_is_calculated():
@@ -188,9 +231,25 @@ def test_a_diagram_that_never_comes_or_never_fits_does_not_cost_the_slide(tmp_pa
     reg, spec = registry(tmp_path), _lesson_plan().slides[1]
     client = _client(*[TEXT_ONLY] * (MAX_REASKS + 1))
     assert compose_slide(client, "s", reg, spec, None, "", Presentation())[0].root.children[0].id == "why"
-    client = _client({"title": "broken"}, TEXT_ONLY)  # the first ask fails outright; the second is without a diagram
+    client = _client({"title": "broken"}, {"title": "broken"}, TEXT_ONLY)  # the planned flow, the simpler hub, then no diagram
     assert compose_slide(client, "s", reg, spec, None, "", Presentation())[0].root.children[0].id == "why"
-    assert "DIAGRAM REQUIRED" not in client.chat.completions.create.call_args_list[1].kwargs["messages"][1]["content"]
+    prompts = [c.kwargs["messages"][1]["content"] for c in client.chat.completions.create.call_args_list]
+    assert "type flow" in prompts[0] and "type hub" in prompts[1] and "DIAGRAM REQUIRED" not in prompts[2]
+    assert "plot:confusion_matrix" not in prompts[2]  # no run image takes a failed diagram's place
+    client = _client({"title": "broken"}, _tree(_example("hub", reg)))
+    assert compose_slide(client, "s", reg, spec, None, "", Presentation())[0].root.children[0].diagram == "hub"
+
+
+def test_a_worked_example_puts_its_answer_in_the_notes(tmp_path):
+    tree = _build("worked_example", _example("worked_example", None), registry(tmp_path))
+    assert tree.notes == ("You can follow it step by step.\n\nAnswer to 'Now try': 0.50 - 0.1 * 0.40 = 0.46\n\n"
+                          "Teacher tip: Ask what comes next.")
+
+
+def test_words_get_their_own_height_and_the_diagram_the_rest(tmp_path):
+    reg = registry(tmp_path)
+    boxes = {p.node_id: p for p in layout(_build("cycle", _example("cycle", reg), reg), reg).placed}
+    assert boxes["why"].h < Inches(0.8) and boxes["main"].h > Inches(3.5)
 
 
 CODE = '"""Module docstring."""\nimport os\n\n\ndef helper():\n    return 1\n\n\nclass Box:\n    def compute_iou(self, a, b):\n        return a / b\n'
@@ -222,3 +281,40 @@ def test_wrapped_code_lines_count_toward_the_height(tmp_path):
     assert layout(tree, reg, solution_code="x = 1\n" * 18).problems == ()
     long = layout(tree, reg, solution_code=("value = " + "a + " * 30 + "a\n") * 18).problems
     assert long and "code needs about" in long[0].reason
+
+
+def test_a_patch_may_not_remove_the_diagram(tmp_path):
+    """Run of 2026-12-24: a repair turned a worked example into bullets because the reviewer disliked its layout."""
+    reg = registry(tmp_path)
+    kind = "table"
+    tree = _build(kind, _example(kind, reg), reg)
+    bullets = {"kind": "bullets", "weight": 1, "items": ["One idea", "Another idea"]}
+    with pytest.raises(ValueError, match="removes the slide's diagram"):
+        apply_patch(tree, Patch(ops=[PatchOp(op="replace_leaf", node_id="main", value=bullets)]), type(tree))
+
+
+def test_ellipses_are_notation_unless_the_text_is_cut_off():
+    spec = copy.deepcopy(CATALOGUE["table"].example)
+    spec["rows"][0][0] = "arr[..., 2]"
+    CATALOGUE["table"].spec.model_validate(spec)
+    spec["rows"][0][0] = "the third chan..."
+    with pytest.raises(ValidationError, match="placeholder"):
+        CATALOGUE["table"].spec.model_validate(spec)
+
+
+def test_a_now_try_answer_may_have_words_but_needs_the_right_number():
+    spec = copy.deepcopy(CATALOGUE["worked_example"].example)
+    spec["try_it"] = {"question": "How many entries pass?", "calc": "round(7 / 9, 3)", "answer": "7 of 9, fraction 0.778"}
+    built = CATALOGUE["worked_example"].spec.model_validate(spec)
+    assert built.answer() == "Answer to 'Now try': round(7 / 9, 3), so 7 of 9, fraction 0.778"
+    spec["try_it"]["answer"] = "7 of 9, fraction 0.5"
+    with pytest.raises(ValidationError, match="try_it"):
+        CATALOGUE["worked_example"].spec.model_validate(spec)
+
+
+@pytest.mark.parametrize("n, stacks, channels", [(1, 1, 3), (4, 4, 3), (32, 4, 1)])
+def test_a_batch_is_drawn_with_one_stack_per_image(n, stacks, channels):
+    dims = [{"name": "N", "size": n}, {"name": "C", "size": channels}, {"name": "H", "size": 28}, {"name": "W", "size": 28}]
+    entry = CATALOGUE["tensor"]
+    drawing, _ = draw("tensor", entry.spec.model_validate({"shapes": [{"label": "A batch", "dims": dims}]}), 6, 3, None)
+    assert not drawing.problems and sum(p.shape == "rect" for p in drawing.parts) == stacks * channels

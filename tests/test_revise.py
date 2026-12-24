@@ -41,6 +41,7 @@ def run(tmp_path, monkeypatch):
     scored = []
 
     def fake_eval(module_dir, out_dir, client, model, *a, **kw):
+        assert (kw["scoring"], kw["samples"]) == ("geval", 3)
         scored.append(os.path.basename(module_dir))
         return {"module_id": os.path.basename(module_dir), "week": 1, "text_chars": 99}
     monkeypatch.setattr(eval_run, "evaluate_week", fake_eval)

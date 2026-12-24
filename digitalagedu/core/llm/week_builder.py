@@ -156,7 +156,8 @@ def build_week(run: WeekRun, module: Module, prepared_formulation: Optional[Prob
         )
         gates.configure(getattr(getattr(run.root_config, "execution", None), "quality_gates", "log"))
         presentation_designer = PresentationDesigner(client=client, model_name=models.slides,
-                                                     reviewer_model=models.slide_reviewer, plan_model=models.planner)
+                                                     reviewer_model=models.slide_reviewer, plan_model=models.planner,
+                                                     fact_model=models.fact_checker)
         try:
             # Steps 0-3 rerun once with a revised contract if the Arbiter rules the contract at fault
             revision_feedback, revision_verdict, escalations, failure_reason = None, None, [], ""

@@ -18,6 +18,7 @@ class WeekBundle:
     deck_path: str
     objectives: List[str]
     formulation: Dict[str, Any] = field(default_factory=dict)
+    notes: List[str] = field(default_factory=list)  # each slide's notes to the student ("" when it has none)
 
 
 def module_file(module_dir: str, suffix: str) -> str:
@@ -65,7 +66,22 @@ def load_week(module_dir: str) -> WeekBundle:
         deck_path=module_file(module_dir, "presentation.pptx"),
         objectives=list(formulation.get("learning_objectives") or []),
         formulation=formulation,
+        notes=student_notes(module_file(module_dir, "presentation.pptx")),
     )
+
+
+def student_notes(deck_path: str) -> List[str]:
+    """Each slide's speaker notes without the teacher's tip. "" for notes with no tip: decks made before the notes had
+    two parts wrote them to the teacher."""
+    from pptx import Presentation
+    from pptx.exc import PackageNotFoundError
+    from digitalagedu.core.llm.slides.schema import TEACHER_TIP
+    try:
+        slides = Presentation(deck_path).slides
+    except PackageNotFoundError:  # missing or unreadable: the slides step records it, and the rest is still scored
+        return []
+    texts = [s.notes_slide.notes_text_frame.text if s.has_notes_slide else "" for s in slides]
+    return [t.split(TEACHER_TIP)[0].strip() if TEACHER_TIP in t else "" for t in texts]
 
 
 def deck_text(deck_path: str) -> List[str]:

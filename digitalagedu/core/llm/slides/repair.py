@@ -9,7 +9,7 @@ the model, never the earlier replies.
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Any, Dict, List, Literal, Optional, Type
+from typing import Any, Dict, List, Literal, Optional, Sequence, Type
 
 from pydantic import BaseModel, Field
 
@@ -22,6 +22,9 @@ _FIELD_FOR_OP = {
     "set_artifact": "artifact",
     "set_show": "show",
 }
+
+
+_SLIDE_TEXTS = ("title", "student_notes", "teacher_tip")  # the slide's own texts, which set_text can also name
 
 
 class ReviewIssue(BaseModel):
@@ -47,6 +50,28 @@ class Patch(BaseModel):
     ops: List[PatchOp] = Field(..., min_length=1, max_length=6)
 
 
+class Mistake(BaseModel):
+    quote: str = Field(..., description="The exact wrong words.")
+    correction: str = Field(..., description="The correct fact, at most 200 characters.")
+
+
+class FactCheck(BaseModel):
+    working: str = Field(..., description="Recount and recalculate the claims first, briefly.")
+    mistakes: List[Mistake]
+
+
+FACT_CHECK_SYSTEM = """You check one lecture slide and its speaker notes for factual mistakes before beginners study them alone.
+Recount every count, recalculate every sum, and test every claim about how the libraries and the lesson's code behave.
+Report only statements that are false, or notes that contradict the slide. Leave out style, wording and missing detail.
+Most slides have few or no mistakes; an empty list is a good answer."""
+
+
+def fact_check_messages(tree: Any, solution_code: str) -> List[Dict[str, str]]:
+    return [{"role": "system", "content": FACT_CHECK_SYSTEM},
+            {"role": "user", "content": "The slide and its notes, as data:\n" + tree.model_dump_json(exclude_none=True)
+             + "\n\nThe lesson's real code, which the slide may describe:\n" + (solution_code or "(none)")}]
+
+
 @dataclass(frozen=True)
 class ReviewRecord:
     png_sha256: str
@@ -70,6 +95,9 @@ def apply_patch(tree: Any, patch: Patch, slide_model: Type[BaseModel]) -> Any:
     data = tree.model_dump(exclude_none=True)
     for op in patch.ops:
         found = _find(data["root"], op.node_id)
+        if not found and op.op == "set_text" and op.node_id in _SLIDE_TEXTS:
+            data[op.node_id] = op.value
+            continue
         if not found:
             raise ValueError(f"{op.op}: no node with id {op.node_id!r} on this slide")
         node, parent = found
@@ -84,21 +112,42 @@ def apply_patch(tree: Any, patch: Patch, slide_model: Type[BaseModel]) -> Any:
             node.update({"id": op.node_id, **op.value})
         else:
             node[_FIELD_FOR_OP[op.op]] = op.value
-    return slide_model.model_validate(data)
+    patched = slide_model.model_validate(data)
+    if _diagrams(tree) and not _diagrams(patched):
+        raise ValueError("the patch removes the slide's diagram; keep it and change its `spec` with replace_leaf instead")
+    return patched
 
 
-def repair_request(tree: Any, findings: List[Any], review: Optional[ComposedReview]) -> str:
+def _diagrams(tree: Any) -> List[str]:
+    from digitalagedu.core.llm.slides.schema import _leaves
+
+    return [n.diagram for n in _leaves(tree.root) if getattr(n, "diagram", None)]
+
+
+def _rules(tree: Any) -> str:
+    """The limits a patch is checked against; without them most patches were refused (31 in run f29fcdf6)."""
+    from digitalagedu.core.llm.slides import schema
+    from digitalagedu.core.llm.slides.diagrams import leaf_guide
+
+    return (f"Limits: text {schema._TEXT_LIMIT} characters, callout {schema._CALLOUT_LIMIT}, each bullet "
+            f"{schema._BULLET_ITEM_LIMIT}; 2 to 5 bullets in a list. Use no number above 10 that the tree doesn't already have. If a problem can't be "
+            "fixed within these, fix the others." + "".join("\nThe diagram leaf: " + leaf_guide(k) for k in _diagrams(tree)))
+
+
+def repair_request(tree: Any, findings: List[Any], review: Optional[ComposedReview], mistakes: Sequence[Mistake] = ()) -> str:
     """The one repair message: the current tree and what must change, nothing from earlier rounds."""
     problems = [f"- node {getattr(f, 'target', '')!r}: {getattr(f, 'rule', '')}: {getattr(f, 'message', '')}"
                 for f in findings]
     if review is not None:
         problems += [f"- node {i.node_id!r}: {i.problem}" for i in review.issues if i.blocking]
+    problems += [f"- false: {m.quote!r}. Correct it wherever it is repeated, notes included: {m.correction}" for m in mistakes]
     return ("This slide tree has problems:\n" + "\n".join(problems)
             + "\n\nThe tree:\n" + tree.model_dump_json(exclude_none=True)
+            + "\n\n" + _rules(tree)
             + "\n\nReturn a patch of 1 to 6 ops that fixes them and changes nothing else. Ops: set_text, "
               "set_items, set_weight, set_artifact, set_show (value is the new field value), replace_leaf "
               "(value is a whole new leaf without its id), remove_node (no value). Use only node ids from "
-              "the tree and only artifact ids that already appear in the slide's allowed lists.")
+              "the tree, or title, student_notes or teacher_tip with set_text, and only artifact ids that already appear in the slide's allowed lists.")
 
 
 def png_sha256(png_path: str) -> str:

@@ -95,7 +95,8 @@ def rebuild_slides(ctx: RebuildContext, requests: List[str]) -> RebuildResult:
     temp = deck + ".revising.pptx"
     try:
         designer = PresentationDesigner(client=ctx.client, model_name=ctx.models.slides,
-                                        reviewer_model=ctx.models.slide_reviewer, plan_model=ctx.models.planner)
+                                        reviewer_model=ctx.models.slide_reviewer, plan_model=ctx.models.planner,
+                                        fact_model=ctx.models.fact_checker)
         saved = designer.generate_presentation_deck(
             module=ctx.module, problem_formulation=ctx.formulation, solution_code=ctx.solution_code,
             telemetry=ctx.telemetry, output_path=temp,
@@ -109,7 +110,8 @@ def rebuild_slides(ctx: RebuildContext, requests: List[str]) -> RebuildResult:
     finally:
         if os.path.exists(temp):
             os.remove(temp)
-    return RebuildResult("slides", True, [os.path.basename(deck)], notes="Rebuilt the slide deck with your requests.")
+    notes = " ".join(["Rebuilt the slide deck with your requests.", *(f["message"] for f in designer.report)])
+    return RebuildResult("slides", True, [os.path.basename(deck)], notes=notes)
 
 
 def rebuild_overview(ctx: RebuildContext, requests: List[str]) -> RebuildResult:

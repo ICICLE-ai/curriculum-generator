@@ -4,7 +4,7 @@ from pptx.util import Inches, Pt
 from digitalagedu.core.llm.slides.checks import check_slide
 from digitalagedu.core.llm.slides.engine import layout
 from digitalagedu.core.llm.slides.measure import fits, wrap
-from digitalagedu.core.llm.slides.render import render, slide_candidates
+from digitalagedu.core.llm.slides.render import _KitTheme, _add_paragraph, _format_metric, render, slide_candidates
 from digitalagedu.core.llm.slides.schema import build_slide_model
 from slides_run import registry
 from test_slides_schema import TREE, _with
@@ -53,7 +53,7 @@ def test_rendered_slide_uses_registry_captions_and_passes_the_hard_checks(tmp_pa
     assert "What the model sees" in text and "Class A" in text  # caption from the row, not the model
     assert "94.5" in text  # the metric value comes from the run summary
     assert sum(sh.shape_type == 13 for sh in slide.shapes) == 2  # photo and mask of row r0
-    assert slide.notes_slide.notes_text_frame.text == TREE["notes"]
+    assert slide.notes_slide.notes_text_frame.text == tree.notes
     assert check_slide(slide, reg, placed) == []
 
 
@@ -68,3 +68,14 @@ def test_hard_checks_catch_off_slide_and_tiny_text():
     tiny.text_frame.paragraphs[0].runs[0].font.size = Pt(8)
     rules = {(f.target, f.rule) for f in check_slide(slide)}
     assert ("off", "off_slide") in rules and ("tiny", "min_font") in rules
+
+
+def test_text_is_drawn_with_the_line_height_it_was_measured_with(tmp_path):
+    """A 1.2 factor multiplied the font's own line height, so every multi-line text was drawn a fifth too tall."""
+    frame = Presentation().slides.add_slide(Presentation().slide_layouts[6]).shapes.add_textbox(0, 0, 9, 9).text_frame
+    spacing = _add_paragraph(frame, "x", 12, _KitTheme.TEXT_PRIMARY, first=True).line_spacing
+    assert abs(spacing.pt - 14.4) < 0.1
+
+
+def test_a_score_just_under_one_is_not_shown_as_one():
+    assert [_format_metric("auc_roc", v) for v in (0.9998, 0.98231, 1.0)] == ["0.9998", "0.982", "1"]

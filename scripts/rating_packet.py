@@ -15,7 +15,7 @@ from collections import defaultdict
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from digitalagedu.core.eval.judge import load_rubric
+from digitalagedu.core.eval.judge import load_rubric, viewpoint
 from digitalagedu.core.eval.load import list_finished_weeks
 
 SHEET_FIELDS = ["rater", "week_dir", "module_id", "dimension", "score", "evidence"]
@@ -25,7 +25,7 @@ def export(run_dir: str, out: str) -> None:
     rubric = load_rubric()
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "rubric.md"), "w", encoding="utf-8") as f:
-        f.write("# Rating rubric (score 1-5 on each dimension)\n\n")
+        f.write(f"# Rating rubric (score 1-5 on each dimension, with a reason)\n\n{viewpoint()}\n\n")
         for d in rubric:
             f.write(f"## {d['id']}\n{d['question']}\n\n" + "".join(f"- **{k}**: {v}\n" for k, v in d["anchors"].items()) + "\n")
     with open(os.path.join(out, "rating_sheet.csv"), "w", encoding="utf-8", newline="") as f:
@@ -39,7 +39,8 @@ def export(run_dir: str, out: str) -> None:
 
 
 def agreement(pairs):
-    """{dimension: {n, kappa_quadratic, spearman}} from {dimension: [(human, judge), ...]}."""
+    """{dimension: {n, kappa_quadratic, spearman}} from {dimension: [(human, judge), ...]}. The judge's score is a mean of
+    samples; kappa needs whole categories, so only it rounds."""
     from scipy.stats import spearmanr
     from sklearn.metrics import cohen_kappa_score
     result = {}
@@ -47,7 +48,7 @@ def agreement(pairs):
         human, model = [h for h, _ in xs], [m for _, m in xs]
         enough = len(xs) >= 2 and len(set(human)) > 1 and len(set(model)) > 1
         result[dim] = {"n": len(xs),
-                       "kappa_quadratic": cohen_kappa_score(human, model, weights="quadratic", labels=[1, 2, 3, 4, 5]) if enough else None,
+                       "kappa_quadratic": cohen_kappa_score(human, [round(m) for m in model], weights="quadratic", labels=[1, 2, 3, 4, 5]) if enough else None,
                        "spearman": spearmanr(human, model).statistic if enough else None}
     return result
 

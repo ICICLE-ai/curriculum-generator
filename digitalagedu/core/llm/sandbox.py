@@ -28,7 +28,7 @@ SECRET_ENV_VARS = {"NRP_LLM_API", "TAPIS_REFRESH_TOKEN", "TAPIS_JWT", "TAPIS_TOK
 # Runs every test in test_runner.py separately, so one failure no longer hides the rest. Output is unittest's
 # "ERROR: test_x" / "FAIL: test_x" blocks, which generation_trace.attribute_failures parses per test.
 # Module-level code (imports, top-level asserts) runs on import; a failure there is a whole-script error.
-_HARNESS = '''import atexit, inspect, json, os, sys, unittest
+_HARNESS = '''import atexit, inspect, json, os, pathlib, sys, tempfile, unittest
 
 # Records the fixture files and folders the code reads, for student packs (student_pack.py): relative to the sandbox
 # folder, as seen there (a symlink is not resolved). Harness files and anything outside the folder are not fixtures.
@@ -65,6 +65,14 @@ import test_runner
 class _Fn(unittest.FunctionTestCase):
     def __str__(self):
         return self._testFunc.__name__
+
+    def runTest(self):
+        # Students run these tests with pytest, which passes tmp_path. The folder is outside the sandbox, so what a
+        # test writes there is not recorded as a fixture
+        if list(inspect.signature(self._testFunc).parameters) != ["tmp_path"]:
+            return self._testFunc()
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            self._testFunc(pathlib.Path(folder))
 
 
 class _Result(unittest.TextTestResult):

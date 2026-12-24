@@ -476,10 +476,10 @@ def _measure_text(info: _ShapeInfo) -> _TextMeasure:
             for run in getattr(paragraph, "runs", [])
         ) or bool(getattr(getattr(paragraph, "font", None), "bold", False))
         spacing_value = getattr(paragraph, "line_spacing", None)
-        if isinstance(spacing_value, (int, float)) and not isinstance(spacing_value, bool):
-            spacing = float(spacing_value)
-        elif spacing_value is not None and hasattr(spacing_value, "pt"):
+        if hasattr(spacing_value, "pt"):  # first: a Length is also an int
             spacing = float(spacing_value.pt) / size if size else 1.2
+        elif isinstance(spacing_value, (int, float)) and not isinstance(spacing_value, bool):
+            spacing = float(spacing_value)
         else:
             spacing = 1.2
 
@@ -1405,9 +1405,9 @@ def check_slide(
                 accepted.extend(caption_values)
         for info in text_infos:
             # Captions are printed from the registry, never written by the model; a compare leaf's
-            # captions belong to row views its shape name does not link, so they are skipped, not matched. A diagram's
-            # numbers were checked against the lesson plan when the model wrote them (diagrams.unplanned_numbers)
-            if info.placed_kind in ("code", "diagram") or info.suffix == "#caption" or _is_title(info, slide):
+            # captions belong to row views its shape name does not link, so they are skipped, not matched. Numbers in
+            # words and diagrams were checked against the lesson plan when the model wrote them (schema.SlideTree)
+            if info.placed_kind in ("code", "diagram", "text", "callout", "bullets") or info.suffix == "#caption" or _is_title(info, slide):
                 continue
             seen_raw: Set[str] = set()
             for token in _number_tokens(info.text):

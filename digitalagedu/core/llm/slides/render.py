@@ -266,10 +266,13 @@ def _format_metric(key: str, value: Any) -> str:
 
 
 def _format_significant(value: float, figures: int) -> str:
-    """Formats a float to significant figures as a plain decimal string."""
+    """Formats a float to significant figures as a plain decimal string, with more where rounding would make 0.9998 a 1."""
     if value == 0:
         return "0"
     text = format(float(value), f".{figures}g")
+    while abs(value) < 1 and abs(float(text)) >= 1 and figures < 9:
+        figures += 1
+        text = format(float(value), f".{figures}g")
     if "e" in text or "E" in text:
         text = format(Decimal(text), "f")
     return text
@@ -379,6 +382,7 @@ def _add_frame(
         MSO_SHAPE.ROUNDED_RECTANGLE, Length(x), Length(y), Length(w), Length(h)
     )
     shape.name = name
+    shape.adjustments[0] = min(_emu(0.12) / max(min(w, h), 1), 0.5)  # the same corner on every card, however tall
     shape.fill.solid()
     shape.fill.fore_color.rgb = fill
     shape.line.color.rgb = line
@@ -424,7 +428,8 @@ def _add_paragraph(
 ) -> Any:
     """Adds one paragraph at a fixed size, with the measured line spacing."""
     paragraph = frame.paragraphs[0] if first else frame.add_paragraph()
-    paragraph.line_spacing = 1.2
+    # In points, as measured: a 1.2 factor multiplies the font's own line height and draws text a fifth too tall
+    paragraph.line_spacing = Pt(float(size_pt) * 1.2)
     if alignment is not None:
         paragraph.alignment = alignment
     run = paragraph.add_run()
@@ -993,20 +998,22 @@ def _has_diagram(tree: Any) -> bool:
 
 def compose_slide(client: Any, model: str, registry: "ArtifactRegistry", plan_slide: Any, plan: Any,
                   solution_excerpt: str, scratch_prs: Any, trace: Any = None):
-    """_compose_slide with the planned diagram, then without it if that slide could not be built: a hard diagram
-    never costs the slide."""
+    """_compose_slide with the planned diagram, then one try with the simpler type that suits the same idea, then
+    without a diagram: a hard diagram never costs the slide."""
     diagram = _field(_field(plan_slide, "visual"), "kind")
     diagram = diagram if diagram in CATALOGUE else None
     if diagram in ARTIFACT_TYPES and not registry.ids("sample_image"):
         diagram = None
-    try:
-        return _compose_slide(client, model, registry, plan_slide, solution_excerpt, scratch_prs, trace, diagram)
-    except Exception as err:
-        if diagram is None:
-            raise
-        log_llm(f"Slide '{_field(plan_slide, 'title', '')}': no {diagram} diagram, composing without it: {str(err)[:300]}")
-        plain = plan_slide.model_copy(update={"visual": plan_slide.visual.model_copy(update={"kind": "none"})})
-        return _compose_slide(client, model, registry, plain, solution_excerpt, scratch_prs, trace, None)
+    simpler = CATALOGUE[diagram].simpler if diagram else None
+    for kind in [k for k in (diagram, simpler) if k]:
+        drawn = plan_slide.model_copy(update={"visual": plan_slide.visual.model_copy(update={"kind": kind})})
+        try:
+            return _compose_slide(client, model, registry, drawn, solution_excerpt, scratch_prs, trace, kind)
+        except Exception as err:
+            log_llm(f"Slide '{_field(plan_slide, 'title', '')}': no {kind} diagram: {str(err)[:300]}")
+    if diagram:
+        plan_slide = plan_slide.model_copy(update={"visual": plan_slide.visual.model_copy(update={"kind": "none"})})
+    return _compose_slide(client, model, registry, plan_slide, solution_excerpt, scratch_prs, trace, None)
 
 
 def _compose_slide(client: Any, model: str, registry: "ArtifactRegistry", plan_slide: Any,
@@ -1027,11 +1034,14 @@ def _compose_slide(client: Any, model: str, registry: "ArtifactRegistry", plan_s
     if diagram:  # run images beside a concept diagram were filler: the confusion matrix on an array-slicing slide
         candidates, rows = (registry.select("sample_image", 6) if diagram in ARTIFACT_TYPES else []), []
         metrics = metrics if section in ("goal", "application") else []
+    elif section in ("overview", "method") and _field(_field(plan_slide, "visual"), "kind") == "none":
+        candidates, rows, metrics = [], [], []  # its diagram failed; a run image would be the same filler
     span = _code_span(solution_excerpt, _field(plan_slide, "code_function")) if section == "application" else None
     numbered = "\n".join(f"{n}: {line}" for n, line in enumerate(solution_excerpt.splitlines(), 1)
                          if span and span[0] <= n <= min(span[1], span[0] + 59))
+    code = "\n".join(solution_excerpt.splitlines()[span[0] - 1:span[1]]) if span else ""  # its numbers may be explained
     model_cls = build_slide_model(candidates, rows, metrics, span is not None, diagram=diagram,
-                                  plan_text=plan_slide.model_dump_json() if diagram else "", code_range=span)
+                                  plan_text=plan_slide.model_dump_json() + code, code_range=span)
     messages = [{"role": "system", "content": SLIDE_COMPOSER_SYSTEM},
                 {"role": "user", "content": slide_prompt(registry, candidates, plan_slide, metrics, numbered)}]
     for attempt in range(MAX_REASKS + 1):
